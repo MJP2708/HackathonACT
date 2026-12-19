@@ -1,0 +1,246 @@
+.admin {
+  padding: 16px;
+  max-width: 1700px;
+  margin: 0 auto;
+  display: grid;
+  gap: 16px;
+  font-size: 15px;
+}
+.adm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.adm-head h1 {
+  font-size: 26px;
+  color: var(--yellow);
+  text-shadow: 3px 3px 0 var(--ink);
+  margin-right: 6px;
+}
+.adm-head a.btn {
+  text-decoration: none;
+}
+.pill.phase {
+  background: var(--cyan);
+  color: var(--ink);
+  font-size: 13px;
+}
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--display);
+  font-size: 13px;
+  padding: 4px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--hull-3);
+}
+.live i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--red);
+}
+.live.on i {
+  background: var(--green);
+  animation: live-blink 1.6s steps(2) infinite;
+}
+@keyframes live-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+.toast {
+  background: var(--red);
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.adm-grid {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.adm-grid > .panel {
+  grid-column: span 4;
+  min-width: 0;
+}
+.adm-grid > .game {
+  grid-column: span 5;
+}
+.adm-grid > .audio {
+  grid-column: span 3;
+}
+.adm-grid > .players,
+.adm-grid > .stations {
+  grid-column: span 7;
+}
+.adm-grid > .settings,
+.adm-grid > .log {
+  grid-column: span 5;
+}
+@media (max-width: 1100px) {
+  .adm-grid > .panel {
+    grid-column: 1 / -1 !important;
+  }
+}
+.row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.row.space {
+  justify-content: space-between;
+}
+.row.tight {
+  flex-wrap: nowrap;
+}
+.panel table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.panel th {
+  text-align: left;
+  font-family: var(--display);
+  font-size: 11px;
+  color: var(--muted);
+  padding: 4px 6px;
+  font-weight: 400;
+}
+.panel td {
+  padding: 5px 6px;
+  border-top: 2px solid var(--hull-2);
+  vertical-align: middle;
+}
+.panel td input[type='text'] {
+  width: 100%;
+  min-width: 90px;
+  padding: 5px 7px;
+  font-size: 14px;
+}
+.panel td select {
+  padding: 4px;
+  font-size: 13px;
+}
+.players tr.dead td {
+  opacity: 0.6;
+}
+b.impostor {
+  color: var(--red);
+}
+b.crew {
+  color: var(--cyan);
+}
+.dot {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 3px solid var(--ink);
+  background: var(--hull-3);
+}
+.dot.on {
+  background: var(--green);
+}
+.add {
+  margin-top: 12px;
+}
+.bar {
+  position: relative;
+  height: 30px;
+  border: 3px solid var(--ink);
+  border-radius: 8px;
+  background: var(--space-2);
+  overflow: hidden;
+  margin: 8px 0;
+}
+.bar div {
+  height: 100%;
+  background: var(--green);
+  transition: width 300ms ease-out;
+}
+.bar span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  text-shadow: 2px 2px 0 var(--ink);
+}
+.votes {
+  background: var(--space-2);
+  border-radius: 8px;
+  padding: 8px;
+  margin: 8px 0;
+}
+.sab-active {
+  background: var(--red);
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 10px;
+  display: grid;
+  gap: 4px;
+}
+.big-code {
+  font-size: 22px;
+  letter-spacing: 0.15em;
+}
+.vol {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.settings-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+.settings-grid label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.settings-grid input[type='number'] {
+  width: 80px;
+  padding: 5px 7px;
+}
+.settings-grid .check {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+}
+.tiny {
+  font-size: 11px;
+}
+.small {
+  font-size: 13px;
+}
+.err-text {
+  color: var(--red);
+}
+.log-list {
+  max-height: 420px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.log-list .log-sabotage,
+.log-list .log-death,
+.log-list .log-gameOver {
+  color: #ff8a80;
+}
+.log-list .log-taskComplete {
+  color: #8ff0b5;
+}
+.log-list .log-meeting,
+.log-list .log-votesResolved {
+  color: var(--yellow);
+}

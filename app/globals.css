@@ -1,0 +1,183 @@
+/* Space Mission: flat, saturated, thick outlines, hard offset shadows. No gradients-as-decoration, no blur. */
+:root {
+  --space: #070914;
+  --space-2: #0d1124;
+  --hull: #1a2036;
+  --hull-2: #262e4c;
+  --hull-3: #343e63;
+  --ink: #03040a;
+  --text: #f4f1e8;
+  --muted: #9aa3bf;
+  --yellow: #ffd23f;
+  --red: #ff3b30;
+  --red-dark: #8f120b;
+  --green: #2ee07a;
+  --cyan: #3ee6e0;
+  --orange: #ff8a1f;
+  --line: 4px;
+  --shadow: 6px 6px 0 var(--ink);
+  --shadow-sm: 3px 3px 0 var(--ink);
+  --display: var(--font-display), 'Arial Black', Impact, sans-serif;
+  --body: var(--font-body), Verdana, Tahoma, sans-serif;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--space);
+  color: var(--text);
+  font-family: var(--body);
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+.display {
+  font-family: var(--display);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* ---------- chunky controls (admin / sim / play) ---------- */
+
+.btn {
+  font-family: var(--display);
+  font-size: 15px;
+  letter-spacing: 0.03em;
+  background: var(--hull-3);
+  color: var(--text);
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  padding: 10px 14px;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: transform 60ms ease-out, box-shadow 60ms ease-out;
+  user-select: none;
+  touch-action: manipulation;
+}
+.btn:active:not(:disabled) {
+  transform: translate(3px, 3px);
+  box-shadow: 0 0 0 var(--ink);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn.yellow {
+  background: var(--yellow);
+  color: var(--ink);
+}
+.btn.red {
+  background: var(--red);
+  color: var(--text);
+}
+.btn.green {
+  background: var(--green);
+  color: var(--ink);
+}
+.btn.cyan {
+  background: var(--cyan);
+  color: var(--ink);
+}
+.btn.ghost {
+  background: transparent;
+  border-color: var(--hull-3);
+  box-shadow: none;
+}
+.btn.small {
+  font-size: 12px;
+  padding: 6px 9px;
+  border-width: 2px;
+  border-radius: 8px;
+}
+.btn.big {
+  font-size: 22px;
+  padding: 16px 22px;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.panel {
+  background: var(--hull);
+  border: var(--line) solid var(--ink);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 16px;
+}
+.panel h2 {
+  font-size: 18px;
+  margin-bottom: 12px;
+  color: var(--yellow);
+}
+
+input[type='text'],
+input[type='password'],
+input[type='number'],
+select {
+  font: inherit;
+  font-size: 16px;
+  background: var(--space-2);
+  color: var(--text);
+  border: 3px solid var(--ink);
+  border-radius: 8px;
+  padding: 8px 10px;
+  outline: none;
+}
+input:focus,
+select:focus {
+  border-color: var(--yellow);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--display);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  padding: 3px 8px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--hull-3);
+}
+.pill.ok {
+  background: var(--green);
+  color: var(--ink);
+}
+.pill.bad {
+  background: var(--red);
+}
+.pill.warn {
+  background: var(--yellow);
+  color: var(--ink);
+}
+
+.muted {
+  color: var(--muted);
+}
+.mono {
+  font-family: ui-monospace, 'DejaVu Sans Mono', monospace;
+}
+
+/* Shared moving starfield canvas */
+.starfield {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}

@@ -1,0 +1,16 @@
+{
+  "_readme": "Drop real audio files in /public/sounds and set \"file\" (e.g. \"siren.mp3\"). file:null uses the built-in synthesized placeholder.",
+  "sounds": [
+    { "id": "hum", "file": null, "volume": 0.35, "loop": true },
+    { "id": "taskComplete", "file": null, "volume": 0.8, "loop": false },
+    { "id": "progressTick", "file": null, "volume": 0.6, "loop": false },
+    { "id": "siren", "file": null, "volume": 0.55, "loop": true },
+    { "id": "meetingStinger", "file": null, "volume": 0.9, "loop": false },
+    { "id": "voteCast", "file": null, "volume": 0.7, "loop": false },
+    { "id": "voteReveal", "file": null, "volume": 0.6, "loop": false },
+    { "id": "ejectWhoosh", "file": null, "volume": 0.8, "loop": false },
+    { "id": "victory", "file": null, "volume": 0.8, "loop": false },
+    { "id": "defeat", "file": null, "volume": 0.8, "loop": false },
+    { "id": "click", "file": null, "volume": 0.5, "loop": false }
+  ]
+}
