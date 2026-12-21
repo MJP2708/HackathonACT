@@ -4,6 +4,7 @@
 > The server validates every message against the same zod schema, so this document cannot drift from what the server accepts.
 
 This is what ESP32 firmware needs to talk to the game server. One station = one ESP32 = one `stationId`.
+Players have **no phones**: every player action is an RFID pass tap at a station (task stations, the role booth, sabotage panels, the vote box).
 
 ## Connecting
 
@@ -27,18 +28,24 @@ Poll with a `heartbeat` every 1-2 s while in fallback mode so you receive sabota
 
 | stationId | Room | Kind | Label | Messages it sends |
 |---|---|---|---|---|
-| `electrical-wiring` | Electrical (`electrical`) | task | Fix Wiring | taskId `fix-wiring` |
-| `electrical-lights` | Electrical (`electrical`) | sabotage | Lights Panel | fixes `lights` |
-| `medbay-scan` | Medbay (`medbay`) | task | Scan | taskId `scan` |
-| `comms-dish` | Communication (`communication`) | task | Align Dish | taskId `align-dish` |
-| `comms-panel` | Communication (`communication`) | sabotage | Comms Panel | fixes `comms` |
-| `admin-upload` | Admin (`admin`) | task | Upload Data | taskId `upload-data` |
-| `admin-oxygen` | Admin (`admin`) | sabotage | Oxygen Keypad | fixes `oxygen` |
-| `engine-refuel` | Engine (`engine`) | task | Refuel | taskId `refuel` |
-| `reactor-calibrate` | Reactor (`reactor`) | task | Calibrate | taskId `calibrate` |
-| `reactor-hand-a` | Reactor (`reactor`) | sabotage | Reactor Hand A | fixes `reactor` |
-| `reactor-hand-b` | Reactor (`reactor`) | sabotage | Reactor Hand B | fixes `reactor` |
+| `electrical-wiring` | Electrical (`electrical`) | task | Fix Wiring | taskProgress, taskComplete (taskId `fix-wiring`) |
+| `electrical-lights` | Electrical (`electrical`) | sabotage | Lights Panel | sabotageFixed (fixes `lights`) |
+| `medbay-scan` | Medbay (`medbay`) | task | Scan | taskProgress, taskComplete (taskId `scan`) |
+| `comms-dish` | Communication (`communication`) | task | Align Dish | taskProgress, taskComplete (taskId `align-dish`) |
+| `comms-panel` | Communication (`communication`) | sabotage | Comms Panel | sabotageFixed (fixes `comms`) |
+| `admin-upload` | Admin (`admin`) | task | Upload Data | taskProgress, taskComplete (taskId `upload-data`) |
+| `admin-oxygen` | Admin (`admin`) | sabotage | Oxygen Keypad | sabotageFixed (fixes `oxygen`) |
+| `engine-refuel` | Engine (`engine`) | task | Refuel | taskProgress, taskComplete (taskId `refuel`) |
+| `reactor-calibrate` | Reactor (`reactor`) | task | Calibrate | taskProgress, taskComplete (taskId `calibrate`) |
+| `reactor-hand-a` | Reactor (`reactor`) | sabotage | Reactor Hand A | sabotageFixed (fixes `reactor`) |
+| `reactor-hand-b` | Reactor (`reactor`) | sabotage | Reactor Hand B | sabotageFixed (fixes `reactor`) |
 | `cafeteria-button` | Cafeteria (`cafeteria`) | emergency | Emergency Button | emergencyButton, reportBody |
+| `role-booth` | Cafeteria (`cafeteria`) | roleBooth | Role Booth | tap |
+| `vote-box` | Cafeteria (`cafeteria`) | voteBox | Vote Box | tap, vote |
+| `electrical-sabotage` | Electrical (`electrical`) | sabotagePanel | Sabotage Panel | tap, press |
+| `comms-sabotage` | Communication (`communication`) | sabotagePanel | Sabotage Panel | tap, press |
+| `admin-sabotage` | Admin (`admin`) | sabotagePanel | Sabotage Panel | tap, press |
+| `reactor-sabotage` | Reactor (`reactor`) | sabotagePanel | Sabotage Panel | tap, press |
 
 ## Players and passes
 
@@ -66,6 +73,9 @@ The server answers every message that has an `eventId` with an `ack`. **Retry un
 | `sabotageFixed` | `stationId`, `kind` | the sabotage was fixed at this station (see below) |
 | `emergencyButton` | `stationId`, optional `playerId` | the big button was pressed |
 | `reportBody` | `stationId`, `playerId` (reporter's UID) | someone reports a body |
+| `tap` | `stationId`, `uid` | a pass was tapped on the role booth, a sabotage panel or the vote box |
+| `press` | `stationId`, `kind` (`lights`/`comms`/`oxygen`/`reactor`) | a sabotage panel button was pressed |
+| `vote` | `stationId`, `target` (seat colour index 0-11, or `"skip"`) | a vote box button was pressed |
 
 Examples:
 
@@ -76,6 +86,12 @@ Examples:
 {"type":"sabotageFixed","stationId":"electrical-lights","kind":"lights","eventId":"el-1-4","seq":4}
 {"type":"emergencyButton","stationId":"cafeteria-button","eventId":"cb-1-2","seq":2}
 {"type":"reportBody","stationId":"cafeteria-button","playerId":"04A1B2C3","eventId":"cb-1-3","seq":3}
+{"type":"tap","stationId":"role-booth","uid":"04A1B2C3","eventId":"rb-1-1","seq":1}
+{"type":"tap","stationId":"electrical-sabotage","uid":"04A1B2C3","eventId":"es-1-7","seq":7}
+{"type":"press","stationId":"electrical-sabotage","kind":"lights","eventId":"es-1-8","seq":8}
+{"type":"tap","stationId":"vote-box","uid":"04A1B2C3","eventId":"vb-1-3","seq":3}
+{"type":"vote","stationId":"vote-box","target":2,"eventId":"vb-1-4","seq":4}
+{"type":"vote","stationId":"vote-box","target":"skip","eventId":"vb-1-5","seq":5}
 {"type":"heartbeat","uptimeMs":123456,"rssi":-58}
 ```
 
@@ -89,14 +105,49 @@ Task ids: `fix-wiring` (Fix Wiring, Electrical), `scan` (Scan, Medbay), `align-d
 
 Sending `sabotageFixed` when nothing is sabotaged is harmless (you get an `error` LED and `ack.ok=false`).
 
+### Role booth (`role-booth`)
+
+A pass reader plus a small screen (128x64 OLED: 21 columns x 6 lines). Send `tap` with the UID. The server answers **only this station** with `screen`:
+
+- During the game (scroll if there are more than 6 lines): `{"type":"screen","kind":"role","role":"crew"|"impostor","text":"AVA: CREWMATE\nTasks:\n[ ] Fix Wiring (ELEC)\n...","ms":8000}`. Show `text` for `ms` milliseconds, then clear the screen. The task list shows `[x]` for done tasks, so players can come back to check.
+- In the lobby: an `info` screen confirming the pass is registered. Unknown pass: an `error` screen (and the UID shows in the /admin log).
+
+Mount the screen so only the person tapping can read it. Never mirror it anywhere else. The TV only learns *that* a player has checked their role, never what it said. Once everyone has checked in, the game starts 5 s later.
+
+### Sabotage panels (`*-sabotage`)
+
+Pass reader plus four buttons (Lights, Comms, Oxygen, Reactor). Anyone can use one; only the Impostor's presses count.
+
+1. Player taps their pass: send `tap`.
+2. Player presses a button: send `press` with the button's `kind`.
+
+The server accepts the press only if the last tap on **this** panel was less than 10 s ago (GM setting "Tap window"), and that player is alive, is the Impostor, the game is in play, no sabotage is active and the sabotage cooldown has ended. Otherwise the press is **silently ignored**. Each press uses up the tap. Any panel can trigger any sabotage.
+
+> **Firmware rule: feedback for valid and invalid presses must be identical in light, sound and timing.**
+> The server always replies the same way (`ledState progress "armed"` + `ack ok:true` to a tap, `ledState success "pressed"` + `ack ok:true` to a press) and never sends a sabotage panel `sabotageActive`, `screen` or an error.
+> To be safe, play the tap and press feedback **locally, immediately, with a fixed duration**, without waiting for the server's reply. Retry until acked as usual, but never let the ack, a retry or a timeout change what the player sees or hears.
+> Only `locked` (outside of play) may change the panel's look, and that depends only on the game phase.
+
+### Vote box (`vote-box`)
+
+Pass reader, a small screen, one coloured button per seat plus SKIP. Button *i* is seat colour *i*:
+`0` Red, `1` Yellow, `2` Blue, `3` White, `4` Green, `5` Orange, `6` Purple, `7` Cyan, `8` Brown, `9` Lime, `10` Charcoal, `11` Pink. The TV voting board shows players in the same colour order.
+
+1. During voting, the player taps their pass: send `tap`. The screen shows their name and "Press a colour or SKIP".
+2. They press a colour button or SKIP within 10 s: send `vote` with `target` = seat index or `"skip"`.
+3. Success: `screen` `kind:"voted"` ("VOTE RECORDED") and `ledState success`. The reply **never** says who they voted for.
+
+Refused (with an `error` screen and LED): pass unknown, not voting, ghost (dead player), already voted (unless the GM allows changing votes), no tap first, empty seat, or a dead target. After an empty seat or dead target the tap stays valid, so the player can press another button. The TV shows only a "VOTED" marker per player until the reveal.
+
 ## Server -> station
 
 | type | fields | meaning |
 |---|---|---|
 | `ledState` | `pattern`, `color` (`#RRGGBB`), optional `reason` | show this on the LEDs |
 | `sabotageActive` | `kind` (`lights`/`comms`/`oxygen`/`reactor`/`none`), `deadlineMs`, optional `code` | a sabotage started (`none` = cleared). `deadlineMs` is milliseconds left when sent, 0 = no deadline. Count down locally. |
-| `locked` | `locked` (bool) | ignore player input while locked (meetings, lobby, game over, button cooldown) |
+| `locked` | `locked` (bool) | ignore player input while locked (meetings, lobby, game over, button cooldown). Role booth: open in lobby, role reveal and play. Vote box: open only while voting. Sabotage panels: open only during play |
 | `ack` | `eventId`, `ok`, optional `error`, optional `duplicate` | reply to a message with an `eventId` |
+| `screen` | `kind` (`role`/`voted`/`info`/`error`), optional `role`, `text`, `ms` | role booth and vote box only: show `text` (lines split by `\n`) for `ms` ms |
 
 LED patterns and the default colours the server sends:
 
@@ -110,7 +161,9 @@ LED patterns and the default colours the server sends:
 | `locked` | `#404040` | solid, very dim |
 | `off` | `#000000` | all off |
 
-Common `reason` values: `task-done`, `not-your-task`, `unknown-pass`, `locked`, `sabotage`, `fixed`, `waiting-for-partner`, `meeting`, `body-reported`, `button-cooldown`, `sabotage-active`, `no-body`.
+Common `reason` values: `task-done`, `not-your-task`, `unknown-pass`, `locked`, `sabotage`, `fixed`, `waiting-for-partner`, `meeting`, `body-reported`, `button-cooldown`, `sabotage-active`, `no-body`, `role-shown`, `registered`, `ready`, `voted`, `tap-first`, `already-voted`, `dead-cannot-vote`, `armed` and `pressed` (sabotage panels: always these two).
+
+Sabotage alerts (`sabotageActive`) go to task, fix and emergency stations only. The role booth, vote box and sabotage panels never receive them.
 
 On the `cafeteria-button` station, `locked` applies to the emergency button only. Body reports are accepted whenever the game is in progress.
 
@@ -388,6 +441,123 @@ on_message(m):
       "properties": {
         "type": {
           "type": "string",
+          "const": "tap"
+        },
+        "stationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "type",
+        "stationId",
+        "uid"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "press"
+        },
+        "stationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lights",
+            "comms",
+            "oxygen",
+            "reactor"
+          ]
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "type",
+        "stationId",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vote"
+        },
+        "stationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 11
+            },
+            {
+              "type": "string",
+              "const": "skip"
+            }
+          ]
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "type",
+        "stationId",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
           "const": "heartbeat"
         },
         "stationId": {
@@ -537,6 +707,47 @@ on_message(m):
         "type",
         "eventId",
         "ok"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "screen"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "role",
+            "voted",
+            "info",
+            "error"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "crew",
+            "impostor"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "ms": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "type",
+        "kind",
+        "text",
+        "ms"
       ],
       "additionalProperties": false
     }

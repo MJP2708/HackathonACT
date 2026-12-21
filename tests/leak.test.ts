@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { GameEngine } from '../src/server/engine';
 import { Hub, type Sock } from '../src/server/hub';
 import { applyPatch } from '../src/shared/patch';
-import { TASKS } from '../src/shared/constants';
+import { STATIONS, TASKS } from '../src/shared/constants';
+import type { ServerToStation } from '../src/shared/protocol';
 import type { ServerMessage, TvView } from '../src/shared/views';
 import { T0, seeded } from './helpers';
 
@@ -35,7 +36,7 @@ function keysDeep(v: unknown, out = new Set<string>()): Set<string> {
   return out;
 }
 
-function setup(settings: { confirmEjects?: boolean; anonymousVotes?: boolean } = {}) {
+function setup(settings: { confirmEjects?: boolean; anonymousVotes?: boolean; phoneClients?: boolean } = {}) {
   const clock = { now: T0 };
   const engine = new GameEngine({ rng: seeded(3), now: T0 });
   const hub = new Hub({ engine, adminPin: '9999', publicBase: 'http://test:3000', now: () => clock.now });
@@ -44,16 +45,31 @@ function setup(settings: { confirmEjects?: boolean; anonymousVotes?: boolean } =
   const tv = new FakeSock();
   hub.connect(tv, new URLSearchParams('role=tv'));
   const players = new Map<string, FakeSock>();
-  for (const p of engine.s.players) {
+  if (settings.phoneClients)
+    for (const p of engine.s.players) {
+      const s = new FakeSock();
+      hub.connect(s, new URLSearchParams(`role=player&token=${p.token}`));
+      players.set(p.id, s);
+    }
+  // Every station is online, so we can inspect what each one receives.
+  const stations = new Map<string, FakeSock>();
+  for (const d of STATIONS) {
     const s = new FakeSock();
-    hub.connect(s, new URLSearchParams(`role=player&token=${p.token}`));
-    players.set(p.id, s);
+    hub.connect(s, new URLSearchParams(`role=station&id=${d.id}`));
+    stations.set(d.id, s);
   }
-  return { clock, engine, hub, tv, players };
+  return { clock, engine, hub, tv, players, stations };
 }
 
-/** Plays a whole game: tasks, sabotage, a death, a body report, votes, ejection, game over. */
-function playFullGame(ctx: ReturnType<typeof setup>, onStep: (label: string) => void) {
+type Ctx = ReturnType<typeof setup>;
+
+/** Send a station message over that station's socket, the way firmware does. */
+function station(ctx: Ctx, id: string, msg: Record<string, unknown>) {
+  ctx.hub.message(ctx.hub.clientsFor(id)[0], JSON.stringify({ stationId: id, ...msg }));
+}
+
+/** Plays a whole game with passes and stations only: booth, tasks, panel sabotage, kill, report, vote box, ejection. */
+function playFullGame(ctx: Ctx, onStep: (label: string) => void) {
   const { clock, engine: e, hub } = ctx;
   const step = (label: string, ms = 0) => {
     clock.now += ms;
@@ -62,35 +78,51 @@ function playFullGame(ctx: ReturnType<typeof setup>, onStep: (label: string) => 
   };
   hub.adminAction({ a: 'start' });
   step('roleReveal');
-  step('playing', e.s.settings.roleRevealSec * 1000);
+  for (const p of e.s.players) {
+    station(ctx, 'role-booth', { type: 'tap', uid: p.uid });
+    step('booth', 500);
+  }
+  // Everyone checked in: play starts 5 s after the last tap.
+  step('playing', 5000);
+  expect(e.s.phase).toBe('playing');
   const imp = e.s.players.find((p) => p.role === 'impostor')!;
   const crew = e.s.players.filter((p) => p.role === 'crew');
-  // Tasks over the station protocol.
   for (const p of crew.slice(0, 3)) {
     const t = p.tasks[0];
-    hub.stationEvent(TASKS[t.id].stationId, { type: 'taskComplete', stationId: TASKS[t.id].stationId, playerId: p.uid, taskId: t.id }, 'ws');
+    station(ctx, TASKS[t.id].stationId, { type: 'taskComplete', playerId: p.uid, taskId: t.id });
     step('task');
   }
-  // Impostor sabotages from their phone after the cooldown.
+  // A crewmate tries a sabotage panel: silently ignored.
+  station(ctx, 'electrical-sabotage', { type: 'tap', uid: crew[0].uid });
+  station(ctx, 'electrical-sabotage', { type: 'press', kind: 'lights' });
+  step('crew-press');
+  expect(e.s.sabotage).toBeNull();
+  // The Impostor sabotages the reactor from the Reactor panel after the cooldown.
   clock.now = e.s.sabotageReadyAt;
-  expect(hub.playerAction(imp.id, { a: 'sabotage', kind: 'reactor' }).ok).toBe(true);
+  station(ctx, 'reactor-sabotage', { type: 'tap', uid: imp.uid });
+  station(ctx, 'reactor-sabotage', { type: 'press', kind: 'reactor' });
   step('sabotage');
-  hub.stationEvent('reactor-hand-a', { type: 'sabotageFixed', stationId: 'reactor-hand-a', kind: 'reactor' }, 'ws');
+  expect(e.s.sabotage?.kind).toBe('reactor');
+  station(ctx, 'reactor-hand-a', { type: 'sabotageFixed', kind: 'reactor' });
   step('hand-a');
-  hub.stationEvent('reactor-hand-b', { type: 'sabotageFixed', stationId: 'reactor-hand-b', kind: 'reactor' }, 'ws');
+  station(ctx, 'reactor-hand-b', { type: 'sabotageFixed', kind: 'reactor' });
   step('fixed');
   clock.now = e.s.sabotageReadyAt;
-  hub.playerAction(imp.id, { a: 'sabotage', kind: 'comms' });
+  station(ctx, 'comms-sabotage', { type: 'tap', uid: imp.uid });
+  station(ctx, 'comms-sabotage', { type: 'press', kind: 'comms' });
   step('comms');
-  // A death, reported by the victim's phone, then reported at the cafeteria.
-  expect(hub.playerAction(crew[0].id, { a: 'iDied' }).ok).toBe(true);
+  expect(e.s.sabotage?.kind).toBe('comms');
+  // The GM records a kill, then someone reports the body at the cafeteria.
+  expect(hub.adminAction({ a: 'markDead', id: crew[0].id, killerId: imp.id }).ok).toBe(true);
   step('death');
-  hub.stationEvent('cafeteria-button', { type: 'reportBody', stationId: 'cafeteria-button', playerId: crew[1].uid }, 'ws');
+  station(ctx, 'cafeteria-button', { type: 'reportBody', playerId: crew[1].uid });
   step('meeting');
   clock.now = e.s.meeting!.discussionEndsAt;
   step('voting');
   for (const p of e.s.players.filter((p) => p.alive)) {
-    hub.playerAction(p.id, { a: 'vote', target: p.id === imp.id ? crew[2].id : imp.id });
+    const target = p.id === imp.id ? crew[2] : imp;
+    station(ctx, 'vote-box', { type: 'tap', uid: p.uid });
+    station(ctx, 'vote-box', { type: 'vote', target: target.color });
     step('vote');
   }
   clock.now = e.s.meeting!.resolved!.revealEndsAt;
@@ -120,6 +152,8 @@ describe('TV projection leak test', () => {
           const keys = new Set([...keysDeep(m), ...keysDeep(view)]);
           for (const k of FORBIDDEN_KEYS) expect(keys.has(k), `TV got key "${k}" in phase ${view.phase}: ${raw}`).toBe(false);
           expect(raw).not.toMatch(/impostor"\s*:\s*true|"crew"|"impostor"(?!s)/i);
+          // Nothing from the role booth screen ever reaches the TV.
+          expect(raw).not.toMatch(/CREWMATE|: IMPOSTOR|Fake tasks|Partner:|"screen"/);
           for (const p of ctx.engine.s.players) {
             expect(raw).not.toContain(p.token);
             if (p.uid) expect(raw).not.toContain(p.uid);
@@ -146,7 +180,7 @@ describe('TV projection leak test', () => {
   it('hides the progress bar data during comms sabotage', () => {
     const ctx = setup();
     ctx.hub.adminAction({ a: 'start' });
-    ctx.clock.now += 60_000;
+    ctx.hub.adminAction({ a: 'advance' });
     ctx.hub.tick();
     ctx.hub.adminAction({ a: 'sabotage', kind: 'comms' });
     ctx.hub.tick();
@@ -170,8 +204,8 @@ describe('TV projection leak test', () => {
     expect(wasImpostorSeen).toBeGreaterThan(0);
   });
 
-  it('roles only go to the owning player socket', () => {
-    const ctx = setup();
+  it('roles only go to the owning player socket (dev phone fallback)', () => {
+    const ctx = setup({ phoneClients: true });
     ctx.hub.adminAction({ a: 'start' });
     ctx.hub.tick();
     for (const p of ctx.engine.s.players) {
@@ -195,7 +229,7 @@ describe('hub protocol behaviour', () => {
   it('station events are idempotent by eventId', () => {
     const ctx = setup();
     ctx.hub.adminAction({ a: 'start' });
-    ctx.clock.now += 60_000;
+    ctx.hub.adminAction({ a: 'advance' });
     ctx.hub.tick();
     const p = ctx.engine.s.players.find((x) => x.role === 'crew')!;
     const t = p.tasks[0];
@@ -226,5 +260,103 @@ describe('hub protocol behaviour', () => {
     expect(patches.length).toBeGreaterThan(0);
     for (const p of patches) expect(JSON.parse(p).t).toBe('patch');
     expect(Math.max(...patches.map((p) => p.length))).toBeLessThan(1500);
+  });
+});
+
+describe('stations without phones', () => {
+  it('role booth screens go only to the role booth, and show the right role', () => {
+    const ctx = setup();
+    playFullGame(ctx, () => {});
+    const roleScreens = new Map<string, ServerToStation[]>();
+    for (const [id, sock] of ctx.stations) {
+      const screens = (sock.msgs() as unknown as ServerToStation[]).filter((m) => m.type === 'screen' && m.kind === 'role');
+      if (screens.length) roleScreens.set(id, screens);
+    }
+    expect([...roleScreens.keys()]).toEqual(['role-booth']);
+    const screens = roleScreens.get('role-booth')! as Extract<ServerToStation, { type: 'screen' }>[];
+    expect(screens).toHaveLength(8);
+    for (const [i, p] of ctx.engine.s.players.entries()) {
+      expect(screens[i].role).toBe(p.role);
+      expect(screens[i].text).toContain(p.name.toUpperCase());
+    }
+    // No other station ever hears about roles.
+    for (const [id, sock] of ctx.stations) if (id !== 'role-booth') expect(sock.sent.join('\n')).not.toMatch(/CREWMATE|IMPOSTOR|"role"/);
+  });
+
+  it('sabotage panels give byte-identical replies for valid and invalid taps and presses', () => {
+    const ctx = setup();
+    const { engine: e, hub, clock } = ctx;
+    hub.adminAction({ a: 'start' });
+    hub.adminAction({ a: 'advance' });
+    hub.tick();
+    const imp = e.s.players.find((p) => p.role === 'impostor')!;
+    const crew = e.s.players.filter((p) => p.role === 'crew');
+    const panel = 'admin-sabotage';
+    const sock = ctx.stations.get(panel)!;
+    let n = 0;
+    const norm = (list: string[]) => list.map((m) => m.replace(/"eventId":"e\d+"/, '"eventId":"X"'));
+    /** Tap (optional) + press; returns everything the panel received, with event ids normalised. */
+    const attempt = (uid: string | null) => {
+      const before = sock.sent.length;
+      if (uid) station(ctx, panel, { type: 'tap', uid, eventId: `e${++n}` });
+      station(ctx, panel, { type: 'press', kind: 'oxygen', eventId: `e${++n}` });
+      hub.tick();
+      return norm(sock.sent.slice(before));
+    };
+    const ignored = [
+      attempt(crew[0].uid!), // crew
+      attempt('NOT-A-PASS'), // unknown pass
+      attempt(imp.uid!), // impostor, but still in cooldown
+    ];
+    expect(e.s.sabotage).toBeNull();
+    clock.now = e.s.sabotageReadyAt;
+    const noTap = attempt(null);
+    // A press after the tap window expired.
+    station(ctx, panel, { type: 'tap', uid: imp.uid, eventId: `e${++n}` });
+    clock.now += e.s.settings.tapWindowSec * 1000 + 1;
+    const lateBefore = sock.sent.length;
+    station(ctx, panel, { type: 'press', kind: 'oxygen', eventId: `e${++n}` });
+    hub.tick();
+    const late = norm(sock.sent.slice(lateBefore));
+    expect(e.s.sabotage).toBeNull();
+    const valid = attempt(imp.uid!);
+    expect(e.s.sabotage?.kind).toBe('oxygen');
+    for (const r of ignored) expect(r).toEqual(valid);
+    expect(noTap).toEqual(valid.slice(2));
+    expect(late).toEqual(valid.slice(2));
+    // Exactly: armed light + ack, pressed light + ack. No sabotage state, no error.
+    expect(valid.map((m) => JSON.parse(m).type)).toEqual(['ledState', 'ack', 'ledState', 'ack']);
+    expect(valid.join()).not.toMatch(/sabotageActive|"ok":false|error|oxygen/);
+  });
+
+  it('the vote box never echoes the choice, and the TV only sees "voted" until the reveal', () => {
+    const ctx = setup();
+    const { engine: e, hub } = ctx;
+    hub.adminAction({ a: 'start' });
+    hub.adminAction({ a: 'advance' });
+    hub.adminAction({ a: 'forceMeeting' });
+    hub.adminAction({ a: 'advance' });
+    hub.tick();
+    expect(e.s.phase).toBe('voting');
+    const box = ctx.stations.get('vote-box')!;
+    const tvBefore = ctx.tv.sent.length;
+    const [a, b] = e.s.players;
+    station(ctx, 'vote-box', { type: 'tap', uid: a.uid });
+    station(ctx, 'vote-box', { type: 'vote', target: b.color });
+    hub.tick();
+    expect(e.s.meeting!.votes[a.id]).toBe(b.id);
+    const boxText = box.sent.join('\n');
+    expect(boxText).toContain('VOTE RECORDED');
+    expect(boxText).not.toContain(b.name);
+    const tvText = ctx.tv.sent.slice(tvBefore).join('\n');
+    expect(tvText).toContain(`"${a.id}"`); // the "voted" marker
+    expect(tvText).not.toMatch(/"target"|"votes"/);
+  });
+
+  it('phones are refused unless the GM enables the dev fallback', () => {
+    const ctx = setup();
+    const p = ctx.engine.s.players[0];
+    expect(ctx.hub.connect(new FakeSock(), new URLSearchParams(`role=player&token=${p.token}`))).toBeNull();
+    expect(ctx.hub.join(ctx.engine.s.code, 'Zed')).toMatchObject({ ok: false, error: 'phones-disabled' });
   });
 });

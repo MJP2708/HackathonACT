@@ -12,6 +12,8 @@ import {
   STATION_BY_ID,
   STATION_TIMEOUT_MS,
   TASKS,
+  receivesSabotageAlerts,
+  type StationDef,
   TASK_IDS,
   type RoomId,
   type SabotageKind,
@@ -53,6 +55,8 @@ export interface PlayerState {
   diedAt: number | null;
   tasks: PlayerTask[];
   connected: number;
+  /** Has tapped the role booth this game. */
+  roleChecked: boolean;
 }
 
 export interface StationState {
@@ -119,6 +123,8 @@ export interface GameState {
   meetingCount: number;
   ejection: EjectionState | null;
   result: { winner: Winner; reason: WinReason; at: number } | null;
+  /** Last pass tap per station (sabotage panels, vote box). Never projected to the TV. */
+  taps: Record<string, { playerId: string | null; at: number }>;
 }
 
 export type Result = { ok: true } | { ok: false; error: string };
@@ -129,6 +135,16 @@ export interface StationOut {
   stationId: string | '*';
   msg: ServerToStation;
 }
+
+const ROOM_SHORT: Record<RoomId, string> = {
+  electrical: 'ELEC',
+  medbay: 'MED',
+  communication: 'COMM',
+  admin: 'ADMN',
+  engine: 'ENG',
+  reactor: 'REAC',
+  cafeteria: 'CAFE',
+};
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -177,6 +193,7 @@ export class GameEngine {
       meetingCount: 0,
       ejection: null,
       result: null,
+      taps: {},
     };
   }
 
@@ -194,8 +211,16 @@ export class GameEngine {
     return o;
   }
 
-  private log(now: number, type: string, text: string, data: Record<string, unknown> = {}) {
-    this.logBuf.push({ seq: ++this.logSeq, at: now, type, text, data: { gameId: this.s.gameId, ...data } });
+  private log(now: number, type: string, text: string, data: Record<string, unknown> = {}, secret = false) {
+    const entry: LogEntry = { seq: ++this.logSeq, at: now, type, text, data: { gameId: this.s.gameId, ...data } };
+    if (secret) entry.secret = true;
+    this.logBuf.push(entry);
+  }
+
+  private screen(stationId: string, kind: 'role' | 'voted' | 'info' | 'error', text: string, role?: Role) {
+    const msg: ServerToStation = { type: 'screen', kind, text: text.slice(0, 200), ms: kind === 'role' ? 8000 : 3500 };
+    if (role) msg.role = role;
+    this.outBuf.push({ stationId, msg });
   }
 
   private led(stationId: string, pattern: LedPattern, reason?: string) {
@@ -282,6 +307,10 @@ export class GameEngine {
     const { phase, sabotage } = this.s;
     if (def.kind === 'task') return phase !== 'playing';
     if (def.kind === 'sabotage') return !(phase === 'playing' && sabotage?.kind === def.sabotage);
+    // Locked only by phase: a cooldown or an active sabotage must not show on the panel.
+    if (def.kind === 'sabotagePanel') return phase !== 'playing';
+    if (def.kind === 'roleBooth') return phase !== 'roleReveal' && phase !== 'playing' && phase !== 'lobby';
+    if (def.kind === 'voteBox') return phase !== 'voting' || !this.s.meeting || this.s.meeting.resolved !== null;
     // emergency button
     return phase !== 'playing' || sabotage !== null || now < this.s.emergencyReadyAt;
   }
@@ -310,6 +339,7 @@ export class GameEngine {
       diedAt: null,
       tasks: [],
       connected: 0,
+      roleChecked: false,
     };
     this.s.players.push(player);
     this.log(now, 'playerJoined', `${clean} joined (${PLAYER_COLORS[color].name})`, { playerId: player.id });
@@ -402,6 +432,7 @@ export class GameEngine {
       p.alive = true;
       p.deathPublic = false;
       p.diedAt = null;
+      p.roleChecked = false;
       const picks = this.shuffle([...TASK_IDS]).slice(0, Math.min(tasksPerPlayer, TASK_IDS.length));
       p.tasks = picks.map((id) => ({ id, done: false, fake: p.role === 'impostor', pct: 0 }));
     }
@@ -411,6 +442,7 @@ export class GameEngine {
     this.s.ejection = null;
     this.s.sabotage = null;
     this.s.meetingCount = 0;
+    this.s.taps = {};
     this.s.roomFlash = Object.fromEntries(ROOMS.map((r) => [r, 0])) as Record<RoomId, number>;
     this.setPhase('roleReveal', now);
     this.s.roleRevealEndsAt = now + roleRevealSec * 1000;
@@ -430,7 +462,9 @@ export class GameEngine {
       p.deathPublic = false;
       p.diedAt = null;
       p.tasks = [];
+      p.roleChecked = false;
     }
+    this.s.taps = {};
     if (this.s.sabotage) this.broadcastSabotageClear();
     this.s.gameId = null;
     this.s.sabotage = null;
@@ -499,9 +533,11 @@ export class GameEngine {
 
   // ---------- deaths ----------
 
-  markDead(id: string, now: number, by: 'admin' | 'self'): Result {
+  markDead(id: string, now: number, by: 'admin' | 'self', killerId?: string): Result {
     const p = this.player(id);
     if (!p) return fail('no-such-player');
+    const killer = killerId ? this.player(killerId) : undefined;
+    if (killerId && (!killer || killer === p)) return fail('no-such-killer');
     if (!['playing', 'meeting', 'voting'].includes(this.s.phase)) return fail('not-playing');
     if (!p.alive) return fail('already-dead');
     if (by === 'self' && p.role === 'impostor') return fail('impostors-cannot-die');
@@ -510,7 +546,8 @@ export class GameEngine {
     p.diedAt = now;
     // Votes from a player who dies mid-meeting no longer count.
     if (this.s.meeting && !this.s.meeting.resolved) delete this.s.meeting.votes[p.id];
-    this.log(now, 'death', `${p.name} is dead (reported by ${by === 'admin' ? 'GM' : 'player'})`, { playerId: id, by });
+    if (killer) this.log(now, 'kill', `${p.name} was killed by ${killer.name}`, { playerId: id, killerId: killer.id, by }, true);
+    else this.log(now, 'death', `${p.name} is dead (marked by ${by === 'admin' ? 'GM' : 'player'})`, { playerId: id, by });
     this.changed();
     if (this.s.phase === 'playing') this.checkWin(now);
     else if (this.s.phase === 'voting') this.maybeResolveEarly(now);
@@ -582,6 +619,24 @@ export class GameEngine {
     return OK;
   }
 
+  /** GM stops a meeting: no vote result, no ejection, straight back to playing. */
+  endMeeting(now: number): Result {
+    if (this.s.phase !== 'meeting' && this.s.phase !== 'voting') return fail('no-meeting');
+    this.log(now, 'meetingStopped', `Meeting ${this.s.meeting?.no ?? ''} stopped by GM (no vote)`, { meetingNo: this.s.meeting?.no });
+    this.s.meeting = null;
+    this.returnToPlay(now);
+    return OK;
+  }
+
+  private returnToPlay(now: number) {
+    this.setPhase('playing', now);
+    this.s.taps = {};
+    this.s.sabotageReadyAt = now + this.s.settings.sabotageCooldownSec * 1000;
+    this.s.emergencyReadyAt = now + this.s.settings.emergencyCooldownSec * 1000;
+    this.log(now, 'phase', 'Back to playing');
+    this.changed();
+  }
+
   reportBody(reporterId: string | null, now: number): Result {
     if (this.s.phase !== 'playing') return fail('not-playing');
     const reporter = this.player(reporterId);
@@ -598,24 +653,36 @@ export class GameEngine {
     const voter = this.player(voterId);
     if (!voter) return fail('no-such-player');
     if (!voter.alive) return fail('dead-cannot-vote');
-    if (m.votes[voterId] !== undefined) return fail('already-voted');
+    const previous = m.votes[voterId];
+    if (previous !== undefined && !this.s.settings.allowVoteChange) return fail('already-voted');
     if (target !== 'skip') {
       const t = this.player(target);
       if (!t) return fail('no-such-target');
       if (!t.alive) return fail('target-dead');
     }
     m.votes[voterId] = target;
-    this.log(now, 'vote', `${voter.name} voted`, { voterId, target, meetingNo: m.no });
+    const tName = target === 'skip' ? 'skip' : this.name(target);
+    this.log(now, previous === undefined ? 'vote' : 'voteChanged', `${voter.name} ${previous === undefined ? 'voted' : 'changed vote'}: ${tName}`, { voterId, target, meetingNo: m.no }, true);
     this.changed();
     this.maybeResolveEarly(now);
     return OK;
   }
 
+  /** Grace period after the last vote when votes may still change. */
+  static readonly VOTE_CHANGE_GRACE_MS = 5000;
+
   private maybeResolveEarly(now: number) {
     const m = this.s.meeting;
     if (!m || m.resolved || this.s.phase !== 'voting') return;
     const alive = this.s.players.filter((p) => p.alive);
-    if (alive.every((p) => m.votes[p.id] !== undefined)) this.resolveVotes(now);
+    if (!alive.every((p) => m.votes[p.id] !== undefined)) return;
+    if (!this.s.settings.allowVoteChange) return this.resolveVotes(now);
+    // Votes can still change: give everyone a few seconds before closing.
+    const close = now + GameEngine.VOTE_CHANGE_GRACE_MS;
+    if (close < m.votingEndsAt) {
+      m.votingEndsAt = close;
+      this.changed();
+    }
   }
 
   private resolveVotes(now: number) {
@@ -683,13 +750,8 @@ export class GameEngine {
   private finishEjection(now: number) {
     this.s.meeting = null;
     this.s.ejection = null;
-    // Any death not yet public becomes public now too (they were revealed at the meeting).
     if (this.checkWin(now)) return;
-    this.setPhase('playing', now);
-    this.s.sabotageReadyAt = now + this.s.settings.sabotageCooldownSec * 1000;
-    this.s.emergencyReadyAt = now + this.s.settings.emergencyCooldownSec * 1000;
-    this.log(now, 'phase', 'Back to playing');
-    this.changed();
+    this.returnToPlay(now);
   }
 
   // ---------- sabotage ----------
@@ -700,6 +762,7 @@ export class GameEngine {
     if (by !== 'admin') {
       const p = this.player(by);
       if (!p || p.role !== 'impostor') return fail('not-impostor');
+      if (!p.alive) return fail('dead');
       if (now < this.s.sabotageReadyAt) return fail('sabotage-cooldown');
     }
     const critical = CRITICAL_SABOTAGES.includes(kind);
@@ -708,20 +771,24 @@ export class GameEngine {
     this.s.sabotage = { kind, startedAt: now, deadline, triggeredBy: by, code, handsAt: { a: 0, b: 0 } };
     const deadlineMs = deadline ? deadline - now : 0;
     for (const d of STATIONS) {
+      if (!receivesSabotageAlerts(d)) continue;
       const msg: ServerToStation = { type: 'sabotageActive', kind, deadlineMs };
       if (kind === 'oxygen' && d.sabotage === 'oxygen') msg.code = code!;
       this.outBuf.push({ stationId: d.id, msg });
       if (d.sabotage === kind) this.led(d.id, 'alarm', 'sabotage');
     }
-    this.log(now, 'sabotage', `${SABOTAGE_LABEL[kind]} sabotaged by ${this.name(by)}`, { kind, by, deadline, code });
+    this.log(now, 'sabotage', `${SABOTAGE_LABEL[kind]} sabotaged by ${this.name(by)}`, { kind, by, deadline, code }, true);
     this.changed();
     return OK;
   }
 
   private broadcastSabotageClear() {
-    this.outBuf.push({ stationId: '*', msg: { type: 'sabotageActive', kind: 'none', deadlineMs: 0 } });
     const kind = this.s.sabotage?.kind;
-    for (const d of STATIONS) if (d.sabotage === kind) this.led(d.id, 'idle', 'fixed');
+    for (const d of STATIONS) {
+      if (!receivesSabotageAlerts(d)) continue;
+      this.outBuf.push({ stationId: d.id, msg: { type: 'sabotageActive', kind: 'none', deadlineMs: 0 } });
+      if (d.sabotage === kind) this.led(d.id, 'idle', 'fixed');
+    }
   }
 
   private fixSabotage(now: number, by: string) {
@@ -821,7 +888,7 @@ export class GameEngine {
           this.changed();
           this.checkWin(now);
         } else {
-          this.log(now, 'fakeTask', `${p.name} faked ${TASKS[task.id].name}`, { playerId: p.id, taskId: task.id });
+          this.log(now, 'fakeTask', `${p.name} faked ${TASKS[task.id].name}`, { playerId: p.id, taskId: task.id }, true);
           this.changed();
         }
         return OK;
@@ -861,7 +928,168 @@ export class GameEngine {
         this.led(stationId, 'alarm', 'body-reported');
         return r;
       }
+      case 'tap':
+        if (def.kind === 'roleBooth') return this.boothTap(def, msg.uid, now);
+        if (def.kind === 'sabotagePanel') return this.panelTap(def, msg.uid, now);
+        if (def.kind === 'voteBox') return this.voteBoxTap(def, msg.uid, now);
+        return this.stationError(stationId, 'wrong-station');
+      case 'press':
+        if (def.kind !== 'sabotagePanel') return this.stationError(stationId, 'wrong-station');
+        return this.panelPress(def, msg.kind, now);
+      case 'vote':
+        if (def.kind !== 'voteBox') return this.stationError(stationId, 'wrong-station');
+        return this.voteBoxVote(def, msg.target, now);
     }
+  }
+
+  // ---------- role booth ----------
+
+  /** The text a player sees on the role booth screen. Only ever sent to the booth. */
+  roleScreenText(p: PlayerState): string {
+    const head = `${p.name.toUpperCase()}: ${p.role === 'impostor' ? 'IMPOSTOR' : 'CREWMATE'}${p.alive ? '' : ' (GHOST)'}`;
+    const lines = [head];
+    if (p.role === 'impostor') {
+      const others = this.s.players.filter((o) => o.role === 'impostor' && o !== p).map((o) => o.name);
+      if (others.length) lines.push(`Partner: ${others.join(', ')}`);
+      lines.push('Fake tasks:');
+    } else lines.push('Tasks:');
+    for (const t of p.tasks) lines.push(`[${t.done ? 'x' : ' '}] ${TASKS[t.id].name} (${ROOM_SHORT[TASKS[t.id].room]})`);
+    return lines.join('\n');
+  }
+
+  private boothTap(def: StationDef, uid: string, now: number): Result {
+    const p = this.resolvePlayer(uid);
+    if (!p) {
+      this.screen(def.id, 'error', 'Unknown pass.\nSee the Game Master.');
+      return this.unknownPass(def.id, uid, now);
+    }
+    const phase = this.s.phase;
+    if (phase === 'lobby' || !p.role) {
+      this.screen(def.id, 'info', `${p.name.toUpperCase()}\nPass registered.\nCome back when the\ngame starts.`);
+      this.led(def.id, 'success', 'registered');
+      return OK;
+    }
+    if (phase !== 'roleReveal' && phase !== 'playing') {
+      this.screen(def.id, 'info', 'Booth closed\nright now.');
+      this.led(def.id, 'locked', 'closed');
+      return fail('booth-closed');
+    }
+    this.screen(def.id, 'role', this.roleScreenText(p), p.role);
+    this.led(def.id, 'success', 'role-shown');
+    if (!p.roleChecked) {
+      p.roleChecked = true;
+      this.log(now, 'roleViewed', `${p.name} checked their role at the booth`, { playerId: p.id });
+      // Everyone has seen their role: start a few seconds later instead of waiting out the timer.
+      if (phase === 'roleReveal' && this.s.players.every((o) => o.roleChecked) && this.s.roleRevealEndsAt !== null) {
+        this.s.roleRevealEndsAt = Math.min(this.s.roleRevealEndsAt, now + 5000);
+      }
+      this.changed();
+    }
+    return OK;
+  }
+
+  // ---------- sabotage panels ----------
+  // Every tap and every press gets exactly the same reply (one ledState + ok ack), whether or
+  // not it did anything, so nobody can test the panel to find the Impostor.
+
+  private panelTap(def: StationDef, uid: string, now: number): Result {
+    const p = this.resolvePlayer(uid);
+    if (!p) this.log(now, 'unknownPass', `Unknown pass ${normalizeUid(uid)} tapped at ${def.id}`, { uid: normalizeUid(uid), stationId: def.id });
+    this.s.taps[def.id] = { playerId: p?.id ?? null, at: now };
+    this.led(def.id, 'progress', 'armed');
+    return OK;
+  }
+
+  private panelPress(def: StationDef, kind: SabotageKind, now: number): Result {
+    const tap = this.s.taps[def.id];
+    delete this.s.taps[def.id];
+    const p = tap && now - tap.at <= this.s.settings.tapWindowSec * 1000 ? this.player(tap.playerId) : undefined;
+    let reason: string | null = null;
+    if (!tap || now - tap.at > this.s.settings.tapWindowSec * 1000) reason = 'no recent tap';
+    else if (!p) reason = 'unknown pass';
+    else if (!p.alive) reason = 'dead';
+    else if (p.role !== 'impostor') reason = 'not the Impostor';
+    else if (this.s.phase !== 'playing') reason = 'not playing';
+    else if (this.s.sabotage) reason = 'sabotage already active';
+    else if (now < this.s.sabotageReadyAt) reason = `cooldown ${Math.ceil((this.s.sabotageReadyAt - now) / 1000)}s`;
+    const who = p ? p.name : 'nobody';
+    if (reason === null) {
+      const r = this.triggerSabotage(kind, p!.id, now);
+      if (!r.ok) reason = r.error;
+    }
+    this.log(
+      now,
+      'sabotagePress',
+      `${def.id}: ${who} pressed ${SABOTAGE_LABEL[kind]}: ${reason === null ? 'ACCEPTED' : `ignored (${reason})`}`,
+      { stationId: def.id, playerId: p?.id ?? null, kind, accepted: reason === null, reason },
+      true,
+    );
+    this.led(def.id, 'success', 'pressed');
+    return OK;
+  }
+
+  // ---------- vote box ----------
+
+  private voteBoxTap(def: StationDef, uid: string, now: number): Result {
+    const p = this.resolvePlayer(uid);
+    if (!p) {
+      this.screen(def.id, 'error', 'Unknown pass.\nSee the Game Master.');
+      return this.unknownPass(def.id, uid, now);
+    }
+    const m = this.s.meeting;
+    if (this.s.phase !== 'voting' || !m || m.resolved) {
+      this.screen(def.id, 'info', 'Voting is closed.');
+      return this.stationError(def.id, 'not-voting', 'locked');
+    }
+    if (!p.alive) {
+      this.screen(def.id, 'error', `${p.name.toUpperCase()}\nGhosts can't vote.`);
+      return this.stationError(def.id, 'dead-cannot-vote');
+    }
+    const voted = m.votes[p.id] !== undefined;
+    if (voted && !this.s.settings.allowVoteChange) {
+      this.screen(def.id, 'info', `${p.name.toUpperCase()}\nYou already voted.`);
+      return this.stationError(def.id, 'already-voted');
+    }
+    this.s.taps[def.id] = { playerId: p.id, at: now };
+    this.screen(def.id, 'info', `${p.name.toUpperCase()}\n${voted ? 'Press to change\nyour vote' : 'Press a colour\nor SKIP'}`);
+    this.led(def.id, 'progress', 'ready');
+    return OK;
+  }
+
+  private voteBoxVote(def: StationDef, seat: number | 'skip', now: number): Result {
+    const tap = this.s.taps[def.id];
+    const voter = tap && now - tap.at <= this.s.settings.tapWindowSec * 1000 ? this.player(tap.playerId) : undefined;
+    if (!voter) {
+      delete this.s.taps[def.id];
+      this.screen(def.id, 'error', 'Tap your pass\nfirst.');
+      return this.stationError(def.id, 'tap-first');
+    }
+    let target: VoteTarget = 'skip';
+    if (seat !== 'skip') {
+      const t = this.s.players.find((p) => p.color === seat);
+      if (!t) {
+        this.screen(def.id, 'error', 'Nobody in that\nseat. Try again.');
+        return this.stationError(def.id, 'no-such-seat');
+      }
+      target = t.id;
+    }
+    const r = this.vote(voter.id, target, now);
+    if (!r.ok) {
+      const text: Record<string, string> = {
+        'target-dead': "That player is out.\nTry again.",
+        'already-voted': 'You already voted.',
+        'dead-cannot-vote': "Ghosts can't vote.",
+        'not-voting': 'Voting is closed.',
+      };
+      this.screen(def.id, 'error', text[r.error] ?? 'Vote not counted.');
+      if (r.error !== 'target-dead') delete this.s.taps[def.id];
+      return this.stationError(def.id, r.error);
+    }
+    delete this.s.taps[def.id];
+    // Never echo the choice.
+    this.screen(def.id, 'voted', `VOTE RECORDED\nThanks, ${voter.name}.`);
+    this.led(def.id, 'success', 'voted');
+    return OK;
   }
 
   /** Unregistered passes show up in the admin log so the GM can copy the UID. */

@@ -1,15 +1,16 @@
 # Space Mission
 
-A live-action crew-vs-impostor game for the school fair. Eight players walk between seven rooms and do tasks on ESP32 stations. A TV shows the whole game, phones handle secret roles and voting, and a game master runs it all from a laptop.
+A live-action crew-vs-impostor game for the school fair. Eight players walk between seven rooms with an RFID pass and tap it on ESP32 stations: a role booth to see their secret role, task stations, sabotage panels (only the Impostor's presses count) and a vote box. **No phones.** A TV shows the whole game, and a game master runs it from a laptop.
 
 Everything runs on **one laptop on a local router**: Next.js pages, the WebSocket server and the authoritative game state, all in one Node process. The hardware isn't needed to play: `/sim` simulates every station.
 
 | Page | Who | What |
 |---|---|---|
 | `/tv` | The big screen | Lobby with QR code, ship map, task bar, sabotage alerts, meetings, voting, ejection, game over. No input. |
-| `/play` | Each player's phone | Join, secret role, own task list, voting, "I was tagged", sabotage (Impostor). |
 | `/admin` | Game master (PIN) | Players and pass UIDs, settings, start/reset, force meeting, deaths, sabotage, station health, live event log, TV volume. |
-| `/sim` | Testing (PIN) | One panel per station, every protocol message, chaos mode, **Run full demo game**. |
+| `/sim` | Testing (PIN) | One panel per station (including role booth, sabotage panels and vote box), act as any pass, chaos mode, **Run full demo game**. |
+
+`/play` (a phone page per player) still exists as a hidden dev fallback. It only works when "Dev only: allow /play phone clients" is ticked in `/admin` settings.
 
 Stations connect to `ws://<laptop-ip>:3000/ws?role=station&id=<stationId>`. See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the firmware contract and [docs/DECISIONS.md](docs/DECISIONS.md) for rule choices.
 
@@ -35,7 +36,7 @@ The server doesn't read `.env` itself. Load it with `set -a; source .env; set +a
 
 ```bash
 pnpm install
-pnpm test                 # state machine, TV leak test, persistence
+pnpm test                 # state machine, pass stations, TV leak test, persistence
 ADMIN_PIN=4242 pnpm dev   # development, hot reload
 ```
 
@@ -51,7 +52,6 @@ The server prints the URLs with your LAN IP:
 ```
   TV:        http://192.168.1.20:3000/tv
   Admin:     http://192.168.1.20:3000/admin
-  Players:   http://192.168.1.20:3000/play
   Simulator: http://192.168.1.20:3000/sim
   Stations:  ws://192.168.1.20:3000/ws?role=station&id=<stationId>
 ```
@@ -59,7 +59,7 @@ The server prints the URLs with your LAN IP:
 ### Try a full game with no hardware
 
 1. Open `/tv` and click **Click to start** (this turns on sound).
-2. Open `/sim`, enter the PIN, and press **Run full demo game**. It registers 8 players and plays about 2.5 minutes: tasks, Lights/Comms/Reactor sabotage, a kill and body report, a tied vote, an emergency meeting, and the Impostor ejected.
+2. Open `/sim`, enter the PIN, and press **Run full demo game**. It registers 8 players and plays about 3 minutes through the stations only: everyone taps the role booth, a crewmate presses a sabotage panel (nothing happens), the Impostor sabotages Lights/Comms/Reactor from panels, the GM records a kill, a body report, a tied vote at the vote box, an emergency meeting, and the Impostor ejected.
 3. **Chaos mode** fires random valid events instead.
 
 Other useful commands:
@@ -100,32 +100,36 @@ The server prints it on startup and the TV lobby shows it under the QR code. To 
 - [ ] Start the server: `ADMIN_PIN=... pnpm start`.
 - [ ] TV: open `http://<ip>:3000/tv` in full screen and click **Click to start**. Check sound with a test sabotage from `/admin`, then **Clear** it.
 - [ ] Admin: open `/admin` on the GM laptop or tablet.
-- [ ] **Test every station.** All 12 must show *online* in the Stations table, with firmware version and RSSI. For each one:
+- [ ] Register passes: tap each unregistered pass on any station (the role booth is easiest). Its UID appears in the `/admin` event log (**passes** tab); paste it into the player's **Pass UID** cell. Tap again at the role booth: it should greet the player by name.
+- [ ] **Test every station.** All 18 must show *online* in the Stations table, with firmware version and RSSI. For each one:
   - [ ] Task stations (6): tap a registered pass, check the LED goes green and the room flashes on the TV (in a test game).
-  - [ ] Lights, Comms, Oxygen: trigger from `/admin`, fix at the station, check the TV alert clears.
+  - [ ] Role booth: in a test game, each test pass shows the right role and task list, and the screen faces only the person tapping.
+  - [ ] Sabotage panels (4): with "Show secrets" on, tap a crew pass and press a button, then the Impostor's pass. The panel must look, sound and feel **exactly the same** both times; only the Impostor's press appears as ACCEPTED in the Sabotage log and sets off the TV.
+  - [ ] Lights, Comms, Oxygen: trigger, fix at the station, check the TV alert clears.
   - [ ] Reactor: trigger, hold **both** hands, check it clears; hold one hand only and check it doesn't.
   - [ ] Cafeteria button: emergency meeting, and a body report after marking someone dead.
+  - [ ] Vote box: in a meeting, tap and press each colour button. Check the vote lands on the right player in `/admin` (Votes tab) and the box only says "VOTE RECORDED". Check a dead pass is refused.
   - [ ] Pull a station's power, check it shows *offline* within ~12 s and comes back by itself.
-- [ ] Register passes: tap each unregistered pass on any station. Its UID appears in the `/admin` event log; paste it into the player's **Pass UID** cell.
 - [ ] Run one short test game (or the simulator demo) start to finish, then **Reset to lobby**.
 
 **During the fair**
 - [ ] Between rounds: **Reset to lobby** keeps players and UIDs; **Remove** people who leave.
-- [ ] If a station misbehaves: **Kick** it on `/admin` (it stays out until you press **Allow**), and the GM can mark deaths or clear sabotage by hand.
-- [ ] If the laptop restarts, game state is lost (it lives in memory), but phones, TV and stations reconnect by themselves. Re-register players, or keep the `/admin` tab open to copy UIDs.
+- [ ] Players report kills to the GM, who uses **Record a kill** on `/admin` (victim, and who tagged them if known). The TV only shows the death once a body is reported or a meeting starts.
+- [ ] If a station misbehaves: **Kick** it on `/admin` (it stays out until you press **Allow**). The GM can force or stop meetings, mark deaths, and trigger or clear sabotage by hand.
+- [ ] If the laptop restarts, game state is lost (it lives in memory), but the TV and stations reconnect by themselves. Re-register players, or keep the `/admin` tab open to copy UIDs.
 
 ## Project layout
 
 ```
 server.ts                  custom server: Next + /ws + /api/station-event + /api/join + /api/health
 src/shared/                constants (rooms, stations, colours), zod protocol, view types, patch diff
-src/server/engine.ts       authoritative game state machine (pure, time injected)
+src/server/engine.ts       authoritative game state machine (pure, time injected), incl. role booth, sabotage panels, vote box
 src/server/projection.ts   what each channel may see (TV view is filtered)
 src/server/hub.ts          sockets, auth, patches, station routing, idempotency
 src/server/persist.ts      batched Neon writer (never blocks the game)
 src/client/                socket hook, audio synth, SVG art, TV components, simulator + demo
 app/{tv,play,admin,sim}    pages
-tests/                     vitest: engine rules, TV leak test, persistence
+tests/                     vitest: engine rules, pass stations, TV leak test, persistence
 docs/PROTOCOL.md           ESP32 firmware contract (generated)
 ```
 

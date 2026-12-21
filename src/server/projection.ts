@@ -82,14 +82,13 @@ function publicProgress(e: GameEngine) {
   return e.taskTotals();
 }
 
-export function projectTv(e: GameEngine, ctx: Pick<ProjectionCtx, 'now' | 'joinUrl'>): TvView {
+export function projectTv(e: GameEngine, ctx: Pick<ProjectionCtx, 'now'>): TvView {
   const s = e.s;
   const players = publicPlayers(e);
   return {
     phase: s.phase,
-    code: s.code,
-    joinUrl: ctx.joinUrl,
     players,
+    roleChecked: s.players.filter((p) => p.roleChecked).map((p) => p.id),
     aliveCount: players.filter((p) => p.alive).length,
     progress: publicProgress(e),
     stations: Object.fromEntries(STATIONS.map((d) => [d.id, { online: e.isStationOnline(d.id, ctx.now) }])),
@@ -192,6 +191,7 @@ export function projectAdmin(e: GameEngine, ctx: ProjectionCtx): AdminView {
     ejection: publicEjection(e),
     result: s.result ? { ...publicResult(e)!, at: s.result.at } : null,
     roleRevealEndsAt: s.roleRevealEndsAt,
+    roleChecked: s.players.filter((p) => p.roleChecked).map((p) => p.id),
     settings: { ...s.settings },
     audio: { ...s.audio },
     persistence: ctx.persistence,

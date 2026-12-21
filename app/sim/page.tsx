@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { PLAYER_COLORS, ROOM_NAMES, TASKS } from '@/shared/constants';
+import { PLAYER_COLORS, ROOM_NAMES, SABOTAGE_KINDS, SABOTAGE_LABEL, TASKS } from '@/shared/constants';
 import type { AdminView } from '@/shared/views';
 import { RoomIcon } from '@/client/art';
 import { PinGate, usePin } from '@/client/PinGate';
@@ -106,7 +106,7 @@ function Sim({ sock }: { sock: ReturnType<typeof useGameSocket<AdminView>> }) {
 
       <section className="sim-grid">
         {fleet.stations.map((s) => (
-          <StationPanel key={s.def.id} s={s} uid={uid} />
+          <StationPanel key={s.def.id} s={s} uid={uid} seats={players.map((p) => p.color).sort((a, b) => a - b)} />
         ))}
       </section>
 
@@ -138,7 +138,7 @@ function MyTasks({ v, uid }: { v: AdminView; uid: string }) {
   );
 }
 
-function StationPanel({ s, uid }: { s: SimStation; uid: string }) {
+function StationPanel({ s, uid, seats }: { s: SimStation; uid: string; seats: number[] }) {
   const { def, st } = s;
   const holdRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [pct, setPct] = useState(50);
@@ -226,6 +226,34 @@ function StationPanel({ s, uid }: { s: SimStation; uid: string }) {
             hold hand (press)
           </button>
         )}
+        {(def.kind === 'roleBooth' || def.kind === 'sabotagePanel' || def.kind === 'voteBox') && (
+          <button className="btn small yellow" disabled={!st.connected || needUid} onClick={() => send({ type: 'tap', uid })}>
+            tap pass
+          </button>
+        )}
+        {def.kind === 'sabotagePanel' &&
+          SABOTAGE_KINDS.map((k) => (
+            <button key={k} className="btn small red" disabled={!st.connected} onClick={() => send({ type: 'press', kind: k })}>
+              {SABOTAGE_LABEL[k]}
+            </button>
+          ))}
+        {def.kind === 'voteBox' && (
+          <div className="seat-row">
+            {seats.map((c) => (
+              <button
+                key={c}
+                className="seat"
+                disabled={!st.connected}
+                style={{ background: PLAYER_COLORS[c].body }}
+                title={`seat ${c} (${PLAYER_COLORS[c].name})`}
+                onClick={() => send({ type: 'vote', target: c })}
+              />
+            ))}
+            <button className="btn small" disabled={!st.connected} onClick={() => send({ type: 'vote', target: 'skip' })}>
+              skip
+            </button>
+          </div>
+        )}
         {def.kind === 'emergency' && (
           <>
             <button className="btn small red" disabled={!st.connected} onClick={() => send(uid ? { type: 'emergencyButton', playerId: uid } : { type: 'emergencyButton' })}>
@@ -237,6 +265,12 @@ function StationPanel({ s, uid }: { s: SimStation; uid: string }) {
           </>
         )}
       </div>
+      {(def.kind === 'roleBooth' || def.kind === 'voteBox') && (
+        <pre className={`oled ${st.screen && st.screen.until > Date.now() ? `on ${st.screen.kind}` : ''}`}>
+          {st.screen && st.screen.until > Date.now() ? st.screen.text : ' '}
+        </pre>
+      )}
+      {def.kind === 'sabotagePanel' && <p className="muted tiny">Same light for every tap and press. Results are only in the /admin sabotage log.</p>}
       {st.lastError && <div className="pill bad">{st.lastError}</div>}
       <div className="rx mono">
         {st.rx.slice(0, 3).map((r, i) => (

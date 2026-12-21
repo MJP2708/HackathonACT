@@ -1,7 +1,8 @@
 'use client';
-// One-click scripted demo and chaos mode. Station events go through the simulated station
-// sockets; player-only actions (votes, sabotage, "I died") go through admin `actAs`.
-import { TASKS } from '@/shared/constants';
+// One-click scripted demo and chaos mode. Every player action goes through the simulated
+// station sockets (role booth, task stations, sabotage panels, vote box), exactly like passes
+// tapped on real hardware. Only GM actions (start, mark a kill) use the admin channel.
+import { SABOTAGE_ROOM, STATIONS, TASKS, type SabotageKind } from '@/shared/constants';
 import type { AdminAction, AdminView, Settings } from '@/shared/views';
 import type { SimFleet } from './simFleet';
 
@@ -18,7 +19,7 @@ const DEMO_PLAYERS = ['Ava', 'Ben', 'Cleo', 'Dev', 'Eli', 'Finn', 'Gia', 'Hugo']
 const DEMO_SETTINGS: Partial<Settings> = {
   tasksPerPlayer: 3,
   impostorCount: 1,
-  roleRevealSec: 5,
+  roleRevealSec: 30,
   meetingSplashSec: 3.5,
   discussionSec: 6,
   votingSec: 15,
@@ -28,7 +29,20 @@ const DEMO_SETTINGS: Partial<Settings> = {
   emergencyCooldownSec: 2,
   confirmEjects: true,
   anonymousVotes: false,
+  tapWindowSec: 10,
+  allowVoteChange: false,
 };
+
+/** The sabotage panel in a room (falls back to the first panel). */
+function panelFor(ctx: DemoCtx, kind: SabotageKind) {
+  const def = STATIONS.find((d) => d.kind === 'sabotagePanel' && d.room === SABOTAGE_ROOM[kind]) ?? STATIONS.find((d) => d.kind === 'sabotagePanel')!;
+  return ctx.fleet.get(def.id);
+}
+
+function seatOf(v: AdminView, target: string): number | 'skip' {
+  if (target === 'skip') return 'skip';
+  return v.players.find((p) => p.id === target)!.color;
+}
 
 function sleep(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -71,10 +85,19 @@ async function doTask(ctx: DemoCtx, playerId: string) {
   return true;
 }
 
-async function sabotage(ctx: DemoCtx, impostorId: string, kind: 'lights' | 'comms' | 'reactor' | 'oxygen') {
+async function pressPanel(ctx: DemoCtx, uid: string, kind: SabotageKind) {
+  const panel = panelFor(ctx, kind);
+  await panel.send({ type: 'tap', uid });
+  await sleep(700, ctx.signal);
+  await panel.send({ type: 'press', kind });
+}
+
+async function sabotage(ctx: DemoCtx, impostorId: string, kind: SabotageKind) {
   await waitFor(ctx, 'sabotage cooldown', (v) => v.phase === 'playing' && !v.sabotage && ctx.serverNow() >= v.sabotageReadyAt);
-  ctx.log(`Impostor sabotages ${kind} from their phone`);
-  await must(ctx, { a: 'actAs', playerId: impostorId, action: { a: 'sabotage', kind } });
+  const imp = ctx.view()!.players.find((p) => p.id === impostorId)!;
+  ctx.log(`Impostor taps their pass at the ${panelFor(ctx, kind).def.id} panel and presses ${kind}`);
+  await pressPanel(ctx, imp.uid!, kind);
+  await waitFor(ctx, 'sabotage active', (v) => v.sabotage?.kind === kind, 5000);
 }
 
 async function holdReactor(ctx: DemoCtx) {
@@ -97,10 +120,21 @@ async function voteRound(ctx: DemoCtx, choose: (voterId: string) => string) {
   await waitFor(ctx, 'voting', (v) => v.phase === 'voting');
   const voters = ctx.view()!.players.filter((p) => p.alive);
   for (const p of voters) {
-    await sleep(900, ctx.signal);
-    const target = choose(p.id);
-    ctx.log(`${p.name} votes`);
-    await must(ctx, { a: 'actAs', playerId: p.id, action: { a: 'vote', target } });
+    await sleep(700, ctx.signal);
+    const box = ctx.fleet.get('vote-box');
+    ctx.log(`${p.name} taps the Vote Box and presses a colour`);
+    await box.send({ type: 'tap', uid: p.uid! });
+    await sleep(400, ctx.signal);
+    if (!(await box.send({ type: 'vote', target: seatOf(ctx.view()!, choose(p.id)) }))) throw new Error(`${p.name}'s vote was refused`);
+  }
+}
+
+async function checkRoles(ctx: DemoCtx) {
+  const booth = ctx.fleet.get('role-booth');
+  for (const p of ctx.view()!.players) {
+    ctx.log(`${p.name} taps the Role Booth`);
+    await booth.send({ type: 'tap', uid: p.uid! });
+    await sleep(700, ctx.signal);
   }
 }
 
@@ -111,16 +145,21 @@ export async function runDemo(ctx: DemoCtx) {
   for (const p of ctx.view()!.players) await must(ctx, { a: 'removePlayer', id: p.id });
   for (const [i, name] of DEMO_PLAYERS.entries()) await must(ctx, { a: 'addPlayer', name, uid: `D3M0${String(i + 1).padStart(2, '0')}` });
   await must(ctx, { a: 'settings', patch: DEMO_SETTINGS });
-  ctx.log('Bringing all 12 simulated stations online');
+  ctx.log(`Bringing all ${STATIONS.length} simulated stations online`);
   ctx.fleet.connectAll();
   await sleep(2500, ctx.signal);
 
   await must(ctx, { a: 'start' });
-  ctx.log('Roles assigned. Players check their phones.');
+  ctx.log('Roles assigned. Everyone queues at the Role Booth.');
+  await checkRoles(ctx);
   const v = await waitFor(ctx, 'playing', (x) => x.phase === 'playing');
   const imp = v.players.find((p) => p.role === 'impostor')!;
   const crew = v.players.filter((p) => p.role === 'crew');
   ctx.log(`(secret) Impostor is ${imp.name}`);
+
+  ctx.log(`${crew[4].name} (crew) tries the Electrical sabotage panel: same light, nothing happens`);
+  await pressPanel(ctx, crew[4].uid!, 'lights');
+  await sleep(1000, ctx.signal);
 
   for (const p of crew.slice(0, 5)) await doTask(ctx, p.id);
 
@@ -139,8 +178,8 @@ export async function runDemo(ctx: DemoCtx) {
   await sleep(1500, ctx.signal);
 
   const victim = crew[0];
-  ctx.log(`${imp.name} tags ${victim.name}. ${victim.name} taps "I was killed" on their phone.`);
-  await must(ctx, { a: 'actAs', playerId: victim.id, action: { a: 'iDied' } });
+  ctx.log(`${imp.name} tags ${victim.name}. ${victim.name} tells the GM, who records the kill.`);
+  await must(ctx, { a: 'markDead', id: victim.id, killerId: imp.id });
   await sleep(3000, ctx.signal);
   ctx.log(`${crew[1].name} finds the body and reports it at the Cafeteria`);
   await ctx.fleet.get('cafeteria-button').send({ type: 'reportBody', playerId: crew[1].uid! });
@@ -203,11 +242,12 @@ export async function runChaos(ctx: DemoCtx) {
             await ctx.fleet.get(st).send({ type: 'sabotageFixed', kind: v.sabotage.kind });
           }
         } else if (!v.sabotage && roll < 0.08 && ctx.serverNow() >= v.sabotageReadyAt) {
-          const imp = v.players.find((p) => p.role === 'impostor' && p.alive);
+          // Anyone may press a panel; only the Impostor's presses count.
+          const who = pick(v.players.filter((p) => p.uid));
           const kind = pick(['lights', 'comms', 'reactor', 'oxygen'] as const);
-          if (imp) {
-            ctx.log(`chaos: sabotage ${kind}`);
-            await ctx.admin({ a: 'actAs', playerId: imp.id, action: { a: 'sabotage', kind } });
+          if (who) {
+            ctx.log(`chaos: ${who.name} presses ${kind} on a sabotage panel`);
+            await pressPanel(ctx, who.uid!, kind);
           }
         } else if (roll < 0.11) {
           ctx.log('chaos: emergency button');
@@ -222,10 +262,13 @@ export async function runChaos(ctx: DemoCtx) {
           if (p) await doTask(ctx, p.id);
         }
       } else if (v.phase === 'voting' && !v.meeting?.reveal) {
-        const voter = pick(v.players.filter((p) => p.alive && !v.liveVotes[p.id]));
+        // Sometimes a ghost tries too (the box refuses).
+        const voter = pick(v.players.filter((p) => p.uid && (roll < 0.1 || (p.alive && !v.liveVotes[p.id]))));
         if (voter) {
           const target = roll < 0.3 ? 'skip' : (pick(v.players.filter((p) => p.alive))?.id ?? 'skip');
-          await ctx.admin({ a: 'actAs', playerId: voter.id, action: { a: 'vote', target } });
+          const box = ctx.fleet.get('vote-box');
+          await box.send({ type: 'tap', uid: voter.uid! });
+          await box.send({ type: 'vote', target: seatOf(v, target) });
         }
       } else if (v.phase === 'meeting' && roll < 0.3) {
         await ctx.admin({ a: 'advance' });

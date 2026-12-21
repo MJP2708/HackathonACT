@@ -112,3 +112,47 @@
   overflow: auto;
   line-height: 1.5;
 }
+.seat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.seat {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 3px solid var(--ink);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+}
+.seat:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+/* 128x64 OLED stand-in: 21 columns x 6 lines of monospace text. */
+.oled {
+  margin: 0;
+  width: 21ch;
+  min-height: 6lh;
+  padding: 6px 8px;
+  font-family: ui-monospace, 'DejaVu Sans Mono', monospace;
+  font-size: 13px;
+  line-height: 1.25;
+  white-space: pre-wrap;
+  background: #000;
+  color: #2a3045;
+  border: 3px solid var(--ink);
+  border-radius: 6px;
+  box-sizing: content-box;
+}
+.oled.on {
+  color: #9fe8ff;
+}
+.oled.on.error {
+  color: #ff8a80;
+}
+.oled.on.voted {
+  color: #b9ff8a;
+}
+.tiny { font-size: 12px; }

@@ -2,15 +2,22 @@
 // Run: pnpm docs:protocol
 import { writeFileSync } from 'node:fs';
 import { z } from 'zod';
-import { HEARTBEAT_MS, REACTOR_HOLD_WINDOW_MS, ROOM_NAMES, STATIONS, STATION_TIMEOUT_MS, TASKS } from '../src/shared/constants';
+import { HEARTBEAT_MS, PLAYER_COLORS, REACTOR_HOLD_WINDOW_MS, ROOM_NAMES, STATIONS, STATION_TIMEOUT_MS, TASKS, type StationKind } from '../src/shared/constants';
+import { DEFAULT_SETTINGS } from '../src/shared/views';
 import { LED_COLORS, ServerToStation, STATION_EXAMPLES, StationToServer } from '../src/shared/protocol';
 
 const j = (v: unknown) => JSON.stringify(v);
 const schema = (s: z.ZodType) => JSON.stringify(z.toJSONSchema(s), null, 2);
 
-const stationRows = STATIONS.map(
-  (s) => `| \`${s.id}\` | ${ROOM_NAMES[s.room]} (\`${s.room}\`) | ${s.kind} | ${s.label} | ${s.taskId ? `taskId \`${s.taskId}\`` : s.sabotage ? `fixes \`${s.sabotage}\`` : 'emergencyButton, reportBody'} |`,
-).join('\n');
+const SENDS: Record<StationKind, (s: (typeof STATIONS)[number]) => string> = {
+  task: (s) => `taskProgress, taskComplete (taskId \`${s.taskId}\`)`,
+  sabotage: (s) => `sabotageFixed (fixes \`${s.sabotage}\`)`,
+  emergency: () => 'emergencyButton, reportBody',
+  roleBooth: () => 'tap',
+  sabotagePanel: () => 'tap, press',
+  voteBox: () => 'tap, vote',
+};
+const stationRows = STATIONS.map((s) => `| \`${s.id}\` | ${ROOM_NAMES[s.room]} (\`${s.room}\`) | ${s.kind} | ${s.label} | ${SENDS[s.kind](s)} |`).join('\n');
 
 const md = `# Space Mission station protocol (v1)
 
@@ -18,6 +25,7 @@ const md = `# Space Mission station protocol (v1)
 > The server validates every message against the same zod schema, so this document cannot drift from what the server accepts.
 
 This is what ESP32 firmware needs to talk to the game server. One station = one ESP32 = one \`stationId\`.
+Players have **no phones**: every player action is an RFID pass tap at a station (task stations, the role booth, sabotage panels, the vote box).
 
 ## Connecting
 
@@ -69,6 +77,9 @@ The server answers every message that has an \`eventId\` with an \`ack\`. **Retr
 | \`sabotageFixed\` | \`stationId\`, \`kind\` | the sabotage was fixed at this station (see below) |
 | \`emergencyButton\` | \`stationId\`, optional \`playerId\` | the big button was pressed |
 | \`reportBody\` | \`stationId\`, \`playerId\` (reporter's UID) | someone reports a body |
+| \`tap\` | \`stationId\`, \`uid\` | a pass was tapped on the role booth, a sabotage panel or the vote box |
+| \`press\` | \`stationId\`, \`kind\` (\`lights\`/\`comms\`/\`oxygen\`/\`reactor\`) | a sabotage panel button was pressed |
+| \`vote\` | \`stationId\`, \`target\` (seat colour index 0-11, or \`"skip"\`) | a vote box button was pressed |
 
 Examples:
 
@@ -88,14 +99,49 @@ Task ids: ${Object.values(TASKS)
 
 Sending \`sabotageFixed\` when nothing is sabotaged is harmless (you get an \`error\` LED and \`ack.ok=false\`).
 
+### Role booth (\`role-booth\`)
+
+A pass reader plus a small screen (128x64 OLED: 21 columns x 6 lines). Send \`tap\` with the UID. The server answers **only this station** with \`screen\`:
+
+- During the game (scroll if there are more than 6 lines): \`{"type":"screen","kind":"role","role":"crew"|"impostor","text":"AVA: CREWMATE\\nTasks:\\n[ ] Fix Wiring (ELEC)\\n...","ms":8000}\`. Show \`text\` for \`ms\` milliseconds, then clear the screen. The task list shows \`[x]\` for done tasks, so players can come back to check.
+- In the lobby: an \`info\` screen confirming the pass is registered. Unknown pass: an \`error\` screen (and the UID shows in the /admin log).
+
+Mount the screen so only the person tapping can read it. Never mirror it anywhere else. The TV only learns *that* a player has checked their role, never what it said. Once everyone has checked in, the game starts 5 s later.
+
+### Sabotage panels (\`*-sabotage\`)
+
+Pass reader plus four buttons (Lights, Comms, Oxygen, Reactor). Anyone can use one; only the Impostor's presses count.
+
+1. Player taps their pass: send \`tap\`.
+2. Player presses a button: send \`press\` with the button's \`kind\`.
+
+The server accepts the press only if the last tap on **this** panel was less than ${DEFAULT_SETTINGS.tapWindowSec} s ago (GM setting "Tap window"), and that player is alive, is the Impostor, the game is in play, no sabotage is active and the sabotage cooldown has ended. Otherwise the press is **silently ignored**. Each press uses up the tap. Any panel can trigger any sabotage.
+
+> **Firmware rule: feedback for valid and invalid presses must be identical in light, sound and timing.**
+> The server always replies the same way (\`ledState progress "armed"\` + \`ack ok:true\` to a tap, \`ledState success "pressed"\` + \`ack ok:true\` to a press) and never sends a sabotage panel \`sabotageActive\`, \`screen\` or an error.
+> To be safe, play the tap and press feedback **locally, immediately, with a fixed duration**, without waiting for the server's reply. Retry until acked as usual, but never let the ack, a retry or a timeout change what the player sees or hears.
+> Only \`locked\` (outside of play) may change the panel's look, and that depends only on the game phase.
+
+### Vote box (\`vote-box\`)
+
+Pass reader, a small screen, one coloured button per seat plus SKIP. Button *i* is seat colour *i*:
+${PLAYER_COLORS.map((c, i) => `\`${i}\` ${c.name}`).join(', ')}. The TV voting board shows players in the same colour order.
+
+1. During voting, the player taps their pass: send \`tap\`. The screen shows their name and "Press a colour or SKIP".
+2. They press a colour button or SKIP within ${DEFAULT_SETTINGS.tapWindowSec} s: send \`vote\` with \`target\` = seat index or \`"skip"\`.
+3. Success: \`screen\` \`kind:"voted"\` ("VOTE RECORDED") and \`ledState success\`. The reply **never** says who they voted for.
+
+Refused (with an \`error\` screen and LED): pass unknown, not voting, ghost (dead player), already voted (unless the GM allows changing votes), no tap first, empty seat, or a dead target. After an empty seat or dead target the tap stays valid, so the player can press another button. The TV shows only a "VOTED" marker per player until the reveal.
+
 ## Server -> station
 
 | type | fields | meaning |
 |---|---|---|
 | \`ledState\` | \`pattern\`, \`color\` (\`#RRGGBB\`), optional \`reason\` | show this on the LEDs |
 | \`sabotageActive\` | \`kind\` (\`lights\`/\`comms\`/\`oxygen\`/\`reactor\`/\`none\`), \`deadlineMs\`, optional \`code\` | a sabotage started (\`none\` = cleared). \`deadlineMs\` is milliseconds left when sent, 0 = no deadline. Count down locally. |
-| \`locked\` | \`locked\` (bool) | ignore player input while locked (meetings, lobby, game over, button cooldown) |
+| \`locked\` | \`locked\` (bool) | ignore player input while locked (meetings, lobby, game over, button cooldown). Role booth: open in lobby, role reveal and play. Vote box: open only while voting. Sabotage panels: open only during play |
 | \`ack\` | \`eventId\`, \`ok\`, optional \`error\`, optional \`duplicate\` | reply to a message with an \`eventId\` |
+| \`screen\` | \`kind\` (\`role\`/\`voted\`/\`info\`/\`error\`), optional \`role\`, \`text\`, \`ms\` | role booth and vote box only: show \`text\` (lines split by \`\\n\`) for \`ms\` ms |
 
 LED patterns and the default colours the server sends:
 
@@ -105,7 +151,9 @@ ${Object.entries(LED_COLORS)
   .map(([p, c]) => `| \`${p}\` | \`${c}\` | ${{ off: 'all off', idle: 'solid, dim', success: 'solid 1.5 s then idle', error: 'two quick blinks then idle', alarm: 'fast blink (4 Hz) until changed', progress: 'slow pulse', locked: 'solid, very dim' }[p]} |`)
   .join('\n')}
 
-Common \`reason\` values: \`task-done\`, \`not-your-task\`, \`unknown-pass\`, \`locked\`, \`sabotage\`, \`fixed\`, \`waiting-for-partner\`, \`meeting\`, \`body-reported\`, \`button-cooldown\`, \`sabotage-active\`, \`no-body\`.
+Common \`reason\` values: \`task-done\`, \`not-your-task\`, \`unknown-pass\`, \`locked\`, \`sabotage\`, \`fixed\`, \`waiting-for-partner\`, \`meeting\`, \`body-reported\`, \`button-cooldown\`, \`sabotage-active\`, \`no-body\`, \`role-shown\`, \`registered\`, \`ready\`, \`voted\`, \`tap-first\`, \`already-voted\`, \`dead-cannot-vote\`, \`armed\` and \`pressed\` (sabotage panels: always these two).
+
+Sabotage alerts (\`sabotageActive\`) go to task, fix and emergency stations only. The role booth, vote box and sabotage panels never receive them.
 
 On the \`cafeteria-button\` station, \`locked\` applies to the emergency button only. Body reports are accepted whenever the game is in progress.
 

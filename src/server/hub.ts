@@ -1,6 +1,6 @@
 // Connection hub: authenticates sockets, routes station/admin/player messages into the engine,
 // and broadcasts per-channel views as small patches (full snapshot on (re)connect).
-import { STATION_BY_ID } from '../shared/constants';
+import { STATION_BY_ID, receivesSabotageAlerts } from '../shared/constants';
 import { diff, toJson } from '../shared/patch';
 import { LED_COLORS, StationToServer, type ServerToStation } from '../shared/protocol';
 import { ClientMessage, type AdminAction, type LogEntry, type PersistenceStatus, type PlayerAction, type ServerMessage } from '../shared/views';
@@ -95,6 +95,7 @@ export class Hub {
         client = { id, sock, kind: 'admin', channel: 'admin', synced: false };
         break;
       case 'player': {
+        if (!this.engine.s.settings.phoneClients) return reject(4003, 'phones-disabled');
         const p = this.engine.playerByToken(params.get('token') ?? '');
         if (!p) return reject(4003, 'unknown-player');
         p.connected++;
@@ -182,6 +183,7 @@ export class Hub {
   // ---------- actions ----------
 
   join(code: string, name: string): { ok: true; token: string; playerId: string } | { ok: false; error: string } {
+    if (!this.engine.s.settings.phoneClients) return { ok: false, error: 'phones-disabled' };
     const r = this.engine.join(code, name, this.now());
     this.flush();
     if (!r.ok) return r;
@@ -226,7 +228,9 @@ export class Hub {
       case 'advance':
         return e.advance(now);
       case 'markDead':
-        return e.markDead(a.id, now, 'admin');
+        return e.markDead(a.id, now, 'admin', a.killerId);
+      case 'endMeeting':
+        return e.endMeeting(now);
       case 'revive':
         return e.revive(a.id, now);
       case 'sabotage':
@@ -303,6 +307,11 @@ export class Hub {
     return { ok: result.ok, error: result.ok ? undefined : result.error, replies };
   }
 
+  /** Connected sockets for a station id (tests and diagnostics). */
+  clientsFor(stationId: string): Client[] {
+    return [...this.clients].filter((c) => c.kind === 'station' && c.stationId === stationId);
+  }
+
   private stationClient(id: string): Client | undefined {
     for (const c of this.clients) if (c.kind === 'station' && c.stationId === id) return c;
     return undefined;
@@ -331,6 +340,12 @@ export class Hub {
     const locked = e.stationLocked(id, now);
     this.lastLocked.set(id, locked);
     const out: ServerToStation[] = [{ type: 'locked', locked }];
+    if (!receivesSabotageAlerts(def)) {
+      // Role booth, vote box, sabotage panels: nothing that depends on sabotage state.
+      const pattern = locked ? 'locked' : 'idle';
+      out.push({ type: 'ledState', pattern, color: LED_COLORS[pattern] });
+      return out;
+    }
     if (sab) {
       const m: ServerToStation = { type: 'sabotageActive', kind: sab.kind, deadlineMs: sab.deadline ? Math.max(0, sab.deadline - now) : 0 };
       if (sab.kind === 'oxygen' && def.sabotage === 'oxygen' && sab.code) m.code = sab.code;
@@ -418,10 +433,12 @@ export class Hub {
 
   private project(channel: string, now: number): unknown | null {
     const e = this.engine;
-    if (channel === 'tv') return toJson(projectTv(e, { now, joinUrl: this.joinUrl }));
+    if (channel === 'tv') return toJson(projectTv(e, { now }));
     if (channel === 'admin')
       return toJson(projectAdmin(e, { now, joinUrl: this.joinUrl, persistence: this.persist.status(), clients: this.clientCounts() }));
     if (channel.startsWith('player:')) {
+      // Phones switched off by the GM: drop any connected /play sockets.
+      if (!e.s.settings.phoneClients) return null;
       const p = e.player(channel.slice(7));
       return p ? toJson(projectPlayer(e, p, { now })) : null;
     }

@@ -78,7 +78,7 @@ for (const sid of stationIds) {
   stations.set(sid, { ws, c });
 }
 await new Promise((r) => setTimeout(r, 300));
-results.push(`stations online: ${Object.values(adminView.stations).filter((s: any) => s.online).length}/12`);
+results.push(`stations online: ${Object.values(adminView.stations).filter((s: any) => s.online).length}/${Object.keys(adminView.stations).length}`);
 
 await act({ a: 'start' });
 await new Promise((r) => setTimeout(r, 2300));

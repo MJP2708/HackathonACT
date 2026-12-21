@@ -50,7 +50,12 @@ export const TASKS: Record<TaskId, TaskDef> = {
   calibrate: { id: 'calibrate', name: 'Calibrate', room: 'reactor', stationId: 'reactor-calibrate' },
 };
 
-export type StationKind = 'task' | 'sabotage' | 'emergency';
+/**
+ * task: a crew task. sabotage: where a sabotage is fixed. emergency: the cafeteria button.
+ * roleBooth: tap a pass to see your role on a small screen. sabotagePanel: Impostor-only
+ * buttons (everyone may press them; only valid presses do anything). voteBox: tap + colour button.
+ */
+export type StationKind = 'task' | 'sabotage' | 'emergency' | 'roleBooth' | 'sabotagePanel' | 'voteBox';
 
 export interface StationDef {
   id: string;
@@ -74,7 +79,18 @@ export const STATIONS: StationDef[] = [
   { id: 'reactor-hand-a', room: 'reactor', kind: 'sabotage', sabotage: 'reactor', label: 'Reactor Hand A' },
   { id: 'reactor-hand-b', room: 'reactor', kind: 'sabotage', sabotage: 'reactor', label: 'Reactor Hand B' },
   { id: 'cafeteria-button', room: 'cafeteria', kind: 'emergency', label: 'Emergency Button' },
+  { id: 'role-booth', room: 'cafeteria', kind: 'roleBooth', label: 'Role Booth' },
+  { id: 'vote-box', room: 'cafeteria', kind: 'voteBox', label: 'Vote Box' },
+  { id: 'electrical-sabotage', room: 'electrical', kind: 'sabotagePanel', label: 'Sabotage Panel' },
+  { id: 'comms-sabotage', room: 'communication', kind: 'sabotagePanel', label: 'Sabotage Panel' },
+  { id: 'admin-sabotage', room: 'admin', kind: 'sabotagePanel', label: 'Sabotage Panel' },
+  { id: 'reactor-sabotage', room: 'reactor', kind: 'sabotagePanel', label: 'Sabotage Panel' },
 ];
+
+/** Stations that show sabotage alarms. Role booth, vote box and sabotage panels never get them. */
+export function receivesSabotageAlerts(def: StationDef): boolean {
+  return def.kind === 'task' || def.kind === 'sabotage' || def.kind === 'emergency';
+}
 
 export const STATION_BY_ID: Record<string, StationDef> = Object.fromEntries(STATIONS.map((s) => [s.id, s]));
 export const STATION_IDS = STATIONS.map((s) => s.id);

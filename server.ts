@@ -131,7 +131,6 @@ server.listen(port, '0.0.0.0', () => {
   console.log(`\n  Space Mission server ${dev ? '(dev)' : '(production)'}`);
   console.log(`  TV:        http://${host}:${port}/tv`);
   console.log(`  Admin:     http://${host}:${port}/admin   (PIN from ADMIN_PIN)`);
-  console.log(`  Players:   http://${host}:${port}/play`);
   console.log(`  Simulator: http://${host}:${port}/sim`);
   console.log(`  Stations:  ws://${host}:${port}/ws?role=station&id=<stationId>\n`);
 });

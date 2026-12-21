@@ -1,4 +1,6 @@
 'use client';
+// Hidden dev fallback: phone client for one player. Off unless the GM enables
+// "allow /play phone clients" in /admin settings. The real game uses RFID passes + stations.
 import { useEffect, useState } from 'react';
 import { PLAYER_COLORS, ROOM_NAMES, SABOTAGE_KINDS, SABOTAGE_LABEL } from '@/shared/constants';
 import type { PlayerView, PublicPlayer } from '@/shared/views';
@@ -45,7 +47,8 @@ export default function PlayPage() {
 }
 
 const JOIN_ERRORS: Record<string, string> = {
-  'wrong-code': 'That room code is wrong. Check the TV.',
+  'phones-disabled': 'Phones are switched off for this game. Use your pass at the stations.',
+  'wrong-code': 'That room code is wrong. Ask the Game Master.',
   'name-taken': 'Someone already has that name.',
   'lobby-full': 'The ship is full.',
   'game-in-progress': 'A game is running. Wait for the next one.',

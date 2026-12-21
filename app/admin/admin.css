@@ -244,3 +244,13 @@ b.crew {
 .log-list .log-votesResolved {
   color: var(--yellow);
 }
+.kill {
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 3px dashed var(--hull-3);
+  border-radius: 10px;
+}
+.tabs {
+  flex-wrap: wrap;
+}

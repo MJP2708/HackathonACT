@@ -63,7 +63,8 @@ function chipTarget(target: string, k: number, players: PublicPlayer[]) {
 }
 
 function VotingBoard({ v, m, now }: { v: TvView; m: PublicMeeting; now: number }) {
-  const players = v.players;
+  // Seat order = colour order, matching the colour buttons on the vote box.
+  const players = [...v.players].sort((a, b) => a.color - b.color);
   const reveal = m.reveal;
   const voting = v.phase === 'voting' && !reveal;
   const alive = players.filter((p) => p.alive);
@@ -103,7 +104,7 @@ function VotingBoard({ v, m, now }: { v: TvView; m: PublicMeeting; now: number }
 
   let timerLabel: string;
   if (v.phase === 'meeting') timerLabel = `Voting begins in ${fmtSec(m.discussionEndsAt - now)}s`;
-  else if (voting) timerLabel = `Voting ends in ${fmtSec(m.votingEndsAt - now)}s`;
+  else if (voting) timerLabel = `Vote at the Vote Box · ${fmtSec(m.votingEndsAt - now)}s`;
   else if (!tallyShown) timerLabel = 'Revealing votes...';
   else timerLabel = ejectedId ? `${players.find((p) => p.id === ejectedId)?.name} is ejected` : leaders.length > 1 ? 'Tie: no one is ejected' : 'Skipped: no one is ejected';
 

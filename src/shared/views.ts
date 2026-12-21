@@ -12,7 +12,7 @@ export type WinReason = 'tasks' | 'ejected' | 'outnumbered' | 'reactor' | 'oxyge
 export const SettingsSchema = z.object({
   tasksPerPlayer: z.number().int().min(1).max(6),
   impostorCount: z.number().int().min(1).max(3),
-  roleRevealSec: z.number().min(2).max(60),
+  roleRevealSec: z.number().min(2).max(300),
   meetingSplashSec: z.number().min(1).max(10),
   discussionSec: z.number().min(0).max(600),
   votingSec: z.number().min(5).max(600),
@@ -22,13 +22,19 @@ export const SettingsSchema = z.object({
   emergencyCooldownSec: z.number().min(0).max(600),
   confirmEjects: z.boolean(),
   anonymousVotes: z.boolean(),
+  /** Seconds a pass tap stays valid at a sabotage panel or the vote box. */
+  tapWindowSec: z.number().min(2).max(60),
+  /** Players may re-vote at the vote box until voting ends. */
+  allowVoteChange: z.boolean(),
+  /** Dev fallback: allow /play phone clients and /api/join. Off on event day. */
+  phoneClients: z.boolean(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
 export const DEFAULT_SETTINGS: Settings = {
   tasksPerPlayer: 3,
   impostorCount: 1,
-  roleRevealSec: 8,
+  roleRevealSec: 90,
   meetingSplashSec: 3.5,
   discussionSec: 45,
   votingSec: 60,
@@ -38,6 +44,9 @@ export const DEFAULT_SETTINGS: Settings = {
   emergencyCooldownSec: 20,
   confirmEjects: true,
   anonymousVotes: false,
+  tapWindowSec: 10,
+  allowVoteChange: false,
+  phoneClients: false,
 };
 
 export interface AudioSettings {
@@ -120,9 +129,9 @@ export interface PublicSettings {
 
 export interface TvView {
   phase: Phase;
-  code: string;
-  joinUrl: string;
   players: PublicPlayer[];
+  /** Players who have tapped the role booth this game (never what they saw). */
+  roleChecked: string[];
   aliveCount: number;
   /** null while Comms is sabotaged (the TV shows static instead). */
   progress: { done: number; total: number } | null;
@@ -218,6 +227,7 @@ export interface AdminView {
   ejection: PublicEjection | null;
   result: (PublicResult & { at: number }) | null;
   roleRevealEndsAt: number | null;
+  roleChecked: string[];
   settings: Settings;
   audio: AudioSettings;
   persistence: PersistenceStatus;
@@ -240,6 +250,8 @@ export interface LogEntry {
   /** Human-readable line for the admin log. */
   text: string;
   data: Record<string, unknown>;
+  /** Reveals roles or votes: the admin page hides the text unless "Show secrets" is on. */
+  secret?: boolean;
 }
 
 // ---- Browser client <-> server messages (over /ws) ----
@@ -267,7 +279,8 @@ export const AdminAction = z.discriminatedUnion('a', [
   z.object({ a: z.literal('newCode') }),
   z.object({ a: z.literal('forceMeeting') }),
   z.object({ a: z.literal('advance') }),
-  z.object({ a: z.literal('markDead'), id: z.string() }),
+  z.object({ a: z.literal('markDead'), id: z.string(), killerId: z.string().optional() }),
+  z.object({ a: z.literal('endMeeting') }),
   z.object({ a: z.literal('revive'), id: z.string() }),
   z.object({ a: z.literal('sabotage'), kind: z.enum(SABOTAGE_KINDS) }),
   z.object({ a: z.literal('clearSabotage') }),

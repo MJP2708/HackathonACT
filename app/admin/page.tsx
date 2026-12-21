@@ -42,12 +42,16 @@ function Admin({ sock, logout }: { sock: Sock; logout: () => void }) {
         <h1>Game Master</h1>
         <span className="pill phase">{v.phase}</span>
         <Live status={sock.status} ping={sock.ping} />
-        <span className="pill">
-          Code <b className="mono">{v.code}</b>
-        </span>
-        <button className="btn small" disabled={v.phase !== 'lobby'} onClick={() => run({ a: 'newCode' })}>
-          New code
-        </button>
+        {v.settings.phoneClients && (
+          <>
+            <span className="pill warn">
+              Phones on · code <b className="mono">{v.code}</b>
+            </span>
+            <button className="btn small" disabled={v.phase !== 'lobby'} onClick={() => run({ a: 'newCode' })}>
+              New code
+            </button>
+          </>
+        )}
         <div style={{ flex: 1 }} />
         <Link className="btn small" href="/tv" target="_blank">
           Open TV
@@ -66,13 +70,13 @@ function Admin({ sock, logout }: { sock: Sock; logout: () => void }) {
       )}
 
       <div className="adm-grid">
-        <GamePanel v={v} now={now} run={run} />
-        <SabotagePanel v={v} now={now} run={run} />
+        <GamePanel v={v} now={now} run={run} showSecrets={showRoles} />
+        <SabotagePanel v={v} now={now} run={run} showSecrets={showRoles} />
         <AudioPanel v={v} run={run} />
         <PlayersPanel v={v} run={run} showRoles={showRoles} setShowRoles={setShowRoles} />
         <SettingsPanel v={v} run={run} />
         <StationsPanel v={v} now={now} run={run} />
-        <LogPanel sock={sock} />
+        <LogPanel sock={sock} showSecrets={showRoles} />
       </div>
     </main>
   );
@@ -91,10 +95,11 @@ function Live({ status, ping }: { status: string; ping: number | null }) {
 
 type Run = (a: AdminAction) => Promise<boolean>;
 
-function GamePanel({ v, now, run }: { v: AdminView; now: number; run: Run }) {
+function GamePanel({ v, now, run, showSecrets }: { v: AdminView; now: number; run: Run; showSecrets: boolean }) {
   const [confirmReset, setConfirmReset] = useState(false);
   let timer = '';
-  if (v.phase === 'roleReveal' && v.roleRevealEndsAt) timer = `Reveal ends in ${secs(v.roleRevealEndsAt - now)}`;
+  if (v.phase === 'roleReveal' && v.roleRevealEndsAt)
+    timer = `${v.roleChecked.length}/${v.players.length} checked their role at the booth · play starts in ${secs(v.roleRevealEndsAt - now)}`;
   if (v.meeting && v.phase === 'meeting') timer = `Discussion ends in ${secs(v.meeting.discussionEndsAt - now)}`;
   if (v.meeting && v.phase === 'voting') timer = v.meeting.reveal ? `Reveal ends in ${secs(v.meeting.reveal.endsAt - now)}` : `Voting ends in ${secs(v.meeting.votingEndsAt - now)}`;
   if (v.ejection) timer = `Ejection ends in ${secs(v.ejection.endsAt - now)}`;
@@ -113,6 +118,9 @@ function GamePanel({ v, now, run }: { v: AdminView; now: number; run: Run }) {
         <button className="btn yellow" disabled={v.phase !== 'playing'} onClick={() => run({ a: 'forceMeeting' })}>
           Force meeting
         </button>
+        <button className="btn" disabled={v.phase !== 'meeting' && v.phase !== 'voting'} onClick={() => run({ a: 'endMeeting' })}>
+          Stop meeting
+        </button>
       </div>
       <p className="muted">{timer || ' '}</p>
       <div className="bar">
@@ -126,7 +134,9 @@ function GamePanel({ v, now, run }: { v: AdminView; now: number; run: Run }) {
           <b>Live votes (GM only):</b>{' '}
           {Object.keys(v.liveVotes).length === 0
             ? 'none yet'
-            : Object.entries(v.liveVotes)
+            : !showSecrets
+              ? `${Object.keys(v.liveVotes).length} in (tick "Show secrets" to see who for)`
+              : Object.entries(v.liveVotes)
                 .map(([voter, t]) => `${v.players.find((p) => p.id === voter)?.name} → ${t === 'skip' ? 'skip' : v.players.find((p) => p.id === t)?.name}`)
                 .join(' · ')}
         </div>
@@ -162,9 +172,9 @@ function GamePanel({ v, now, run }: { v: AdminView; now: number; run: Run }) {
   );
 }
 
-function SabotagePanel({ v, now, run }: { v: AdminView; now: number; run: Run }) {
+function SabotagePanel({ v, now, run, showSecrets }: { v: AdminView; now: number; run: Run; showSecrets: boolean }) {
   const s = v.sabotage;
-  const by = s ? (s.triggeredBy === 'admin' ? 'GM' : v.players.find((p) => p.id === s.triggeredBy)?.name) : null;
+  const by = s ? (s.triggeredBy === 'admin' ? 'GM' : showSecrets ? v.players.find((p) => p.id === s.triggeredBy)?.name : 'a panel (hidden)') : null;
   return (
     <section className="panel">
       <h2>Sabotage</h2>
@@ -223,7 +233,11 @@ function AudioPanel({ v, run }: { v: AdminView; run: Run }) {
 function PlayersPanel({ v, run, showRoles, setShowRoles }: { v: AdminView; run: Run; showRoles: boolean; setShowRoles: (b: boolean) => void }) {
   const [name, setName] = useState('');
   const [uid, setUid] = useState('');
+  const [victim, setVictim] = useState('');
+  const [killer, setKiller] = useState('');
   const lobby = v.phase === 'lobby';
+  const phones = v.settings.phoneClients;
+  const canKill = ['playing', 'meeting', 'voting'].includes(v.phase);
   return (
     <section className="panel players">
       <div className="row space">
@@ -231,16 +245,56 @@ function PlayersPanel({ v, run, showRoles, setShowRoles }: { v: AdminView; run: 
           Players ({v.players.length}/{PLAYER_COLORS.length})
         </h2>
         <label className="muted">
-          <input type="checkbox" checked={showRoles} onChange={(e) => setShowRoles(e.target.checked)} /> Show roles
+          <input type="checkbox" checked={showRoles} onChange={(e) => setShowRoles(e.target.checked)} /> Show secrets (roles, votes, sabotage log)
         </label>
       </div>
+      {canKill && (
+        <form
+          className="row kill"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (await run({ a: 'markDead', id: victim, killerId: killer || undefined })) {
+              setVictim('');
+              setKiller('');
+            }
+          }}
+        >
+          <b>Record a kill:</b>
+          <select value={victim} onChange={(e) => setVictim(e.target.value)}>
+            <option value="">victim...</option>
+            {v.players
+              .filter((p) => p.alive)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+          </select>
+          <span>tagged by</span>
+          <select value={killer} onChange={(e) => setKiller(e.target.value)}>
+            <option value="">(not recorded)</option>
+            {v.players
+              .filter((p) => p.alive && p.id !== victim)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+          </select>
+          <button className="btn small red" disabled={!victim}>
+            Mark dead
+          </button>
+          <span className="muted small">The TV shows the death only once a body is reported or a meeting starts.</span>
+        </form>
+      )}
       <table>
         <thead>
           <tr>
             <th>Color</th>
             <th>Name</th>
             <th>Pass UID</th>
-            <th>Phone</th>
+            <th title="Has tapped the role booth this game">Booth</th>
+            {phones && <th>Phone</th>}
             <th>Role</th>
             <th>Tasks</th>
             <th>State</th>
@@ -266,8 +320,13 @@ function PlayersPanel({ v, run, showRoles, setShowRoles }: { v: AdminView; run: 
                 <EditCell value={p.uid ?? ''} placeholder="tap a pass..." mono onSave={(x) => run({ a: 'updatePlayer', id: p.id, uid: x || null })} />
               </td>
               <td>
-                <span className={`dot ${p.connected ? 'on' : ''}`} title={p.connected ? 'phone connected' : 'no phone'} />
+                <span className={`dot ${v.roleChecked.includes(p.id) ? 'on' : ''}`} title={v.roleChecked.includes(p.id) ? 'saw their role' : 'not yet'} />
               </td>
+              {phones && (
+                <td>
+                  <span className={`dot ${p.connected ? 'on' : ''}`} title={p.connected ? 'phone connected' : 'no phone'} />
+                </td>
+              )}
               <td>{p.role ? showRoles ? <b className={p.role}>{p.role}</b> : <span className="muted">hidden</span> : '-'}</td>
               <td title={p.tasks.map((t) => `${TASKS[t.id].name}${t.done ? ' ✓' : ''}`).join(', ')}>
                 {p.tasks.length ? `${p.tasks.filter((t) => t.done).length}/${p.tasks.length}${p.tasks[0]?.fake && showRoles ? ' fake' : ''}` : '-'}
@@ -310,7 +369,9 @@ function PlayersPanel({ v, run, showRoles, setShowRoles }: { v: AdminView; run: 
           Add player
         </button>
       </form>
-      <p className="muted small">Players can also join from their phone with the room code. A GM-added name is claimed by the first phone that joins with it.</p>
+      <p className="muted small">
+        To get a pass UID, tap the pass on any station: unknown passes appear in the event log (Passes tab). Copy the UID into the player&apos;s Pass UID cell.
+      </p>
     </section>
   );
 }
@@ -334,7 +395,7 @@ function EditCell({ value, onSave, placeholder, mono }: { value: string; onSave:
 const SETTING_FIELDS: { key: keyof Settings; label: string; unit?: string }[] = [
   { key: 'tasksPerPlayer', label: 'Tasks per player' },
   { key: 'impostorCount', label: 'Impostors' },
-  { key: 'roleRevealSec', label: 'Role reveal', unit: 's' },
+  { key: 'roleRevealSec', label: 'Role booth time', unit: 's' },
   { key: 'meetingSplashSec', label: 'Meeting splash', unit: 's' },
   { key: 'discussionSec', label: 'Discussion', unit: 's' },
   { key: 'votingSec', label: 'Voting', unit: 's' },
@@ -342,6 +403,7 @@ const SETTING_FIELDS: { key: keyof Settings; label: string; unit?: string }[] = 
   { key: 'sabotageCooldownSec', label: 'Sabotage cooldown', unit: 's' },
   { key: 'criticalSabotageSec', label: 'Reactor/O2 countdown', unit: 's' },
   { key: 'emergencyCooldownSec', label: 'Button cooldown', unit: 's' },
+  { key: 'tapWindowSec', label: 'Tap window (panel, vote box)', unit: 's' },
 ];
 
 function SettingsPanel({ v, run }: { v: AdminView; run: Run }) {
@@ -372,6 +434,12 @@ function SettingsPanel({ v, run }: { v: AdminView; run: Run }) {
         </label>
         <label className="check">
           <input type="checkbox" checked={draft.anonymousVotes} onChange={(e) => set('anonymousVotes', e.target.checked)} /> Anonymous votes
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={draft.allowVoteChange} onChange={(e) => set('allowVoteChange', e.target.checked)} /> Votes can be changed until voting ends
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={draft.phoneClients} onChange={(e) => set('phoneClients', e.target.checked)} /> Dev only: allow /play phone clients
         </label>
       </div>
       <div className="row">
@@ -467,19 +535,41 @@ function StationsPanel({ v, now, run }: { v: AdminView; now: number; run: Run })
   );
 }
 
-function LogPanel({ sock }: { sock: Sock }) {
+const LOG_TABS = {
+  all: null,
+  sabotage: ['sabotage', 'sabotagePress', 'sabotageFixed', 'sabotageCleared', 'sabotageWin'],
+  votes: ['meeting', 'meetingStopped', 'vote', 'voteChanged', 'votesResolved', 'ejection'],
+  deaths: ['death', 'kill', 'revive'],
+  passes: ['unknownPass', 'roleViewed', 'playerJoined', 'playerUpdated'],
+} as const;
+type LogTab = keyof typeof LOG_TABS;
+
+function LogPanel({ sock, showSecrets }: { sock: Sock; showSecrets: boolean }) {
   const [filter, setFilter] = useState('');
-  const logs = [...sock.logs].reverse().filter((l) => !filter || l.text.toLowerCase().includes(filter.toLowerCase()) || l.type.includes(filter));
+  const [tab, setTab] = useState<LogTab>('all');
+  const types = LOG_TABS[tab] as readonly string[] | null;
+  const logs = [...sock.logs]
+    .reverse()
+    .filter((l) => !types || types.includes(l.type))
+    .filter((l) => !filter || l.text.toLowerCase().includes(filter.toLowerCase()) || l.type.includes(filter));
   return (
     <section className="panel log">
       <div className="row space">
         <h2>Event log</h2>
+        <div className="row tight tabs">
+          {(Object.keys(LOG_TABS) as LogTab[]).map((t) => (
+            <button key={t} className={`btn small ${tab === t ? 'yellow' : 'ghost'}`} onClick={() => setTab(t)}>
+              {t}
+            </button>
+          ))}
+        </div>
         <input type="text" placeholder="filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
       </div>
       <div className="log-list mono">
         {logs.map((l) => (
           <div key={l.seq} className={`log-${l.type}`}>
-            <span className="muted">{new Date(l.at).toLocaleTimeString()}</span> {l.text}
+            <span className="muted">{new Date(l.at).toLocaleTimeString()}</span>{' '}
+            {l.secret && !showSecrets ? <span className="muted">[{l.type}: hidden, tick &ldquo;Show secrets&rdquo;]</span> : l.text}
           </div>
         ))}
       </div>

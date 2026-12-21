@@ -3,7 +3,6 @@ import { Crewmate } from '@/client/art';
 
 const LINKS = [
   { href: '/tv', title: 'TV', desc: 'The big screen. No input.' },
-  { href: '/play', title: 'Play', desc: 'Phone page for each player.' },
   { href: '/admin', title: 'Admin', desc: 'Game master controls (PIN).' },
   { href: '/sim', title: 'Simulator', desc: 'Fake every ESP32 station.' },
 ];

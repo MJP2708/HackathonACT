@@ -14,6 +14,8 @@ export interface SimStationState {
   led: { pattern: LedPattern; color: string; reason?: string };
   locked: boolean;
   sabotage: { kind: string; deadlineMs: number; code?: string; at: number };
+  /** Last small-screen message (role booth, vote box). */
+  screen: { kind: string; text: string; role?: string; until: number } | null;
   rx: { at: number; text: string }[];
   lastError: string | null;
 }
@@ -39,6 +41,7 @@ export class SimStation {
       led: { pattern: 'off', color: '#000000' },
       locked: true,
       sabotage: { kind: 'none', deadlineMs: 0, at: 0 },
+      screen: null,
       rx: [],
       lastError: null,
     };
@@ -111,6 +114,9 @@ export class SimStation {
         break;
       case 'sabotageActive':
         this.set({ rx, sabotage: { kind: m.kind, deadlineMs: m.deadlineMs, code: m.code, at: Date.now() } });
+        break;
+      case 'screen':
+        this.set({ rx, screen: { kind: m.kind, text: m.text, role: m.role, until: Date.now() + m.ms } });
         break;
       case 'ack': {
         this.acks.get(m.eventId)?.(m.ok);
